@@ -4,26 +4,19 @@
 .idea/
 *.log
 
-# Dependencies
-node_modules/
-
 # Environment Variables
 .env
 .env.*
 
-# Client
-client/dist/
-client/dist-ssr/
-client/*.local
-client/npm-debug.log*
-client/yarn-debug.log*
-client/yarn-error.log*
-client/pnpm-debug.log*
+# Go Build Artifacts
+/mindmate
+/bin/
+/dist/
+*.exe
+*.out
+coverage.txt
 
-# Server
-server/api
-server/dist
-server/prisma/
-server/src/generated/
-server/mind-mate-firebase-admin-sdk.json
-server/uploads
+# Local Dev Data
+*.db
+*.db-shm
+*.db-wal

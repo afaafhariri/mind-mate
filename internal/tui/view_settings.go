@@ -1,0 +1,219 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/afaafhariri/mind-mate/internal/tui/theme"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+func (a *App) blurSettingsInputs() {
+	a.setNameInput.Blur()
+	a.setKeyInput.Blur()
+	a.setChatInput.Blur()
+	a.setEmbedInput.Blur()
+}
+
+func (a *App) focusSettingsInput(idx int) {
+	a.blurSettingsInputs()
+	switch idx {
+	case 0:
+		a.setNameInput.Focus()
+	case 1:
+		a.setKeyInput.Focus()
+	case 2:
+		a.setChatInput.Focus()
+	case 3:
+		a.setEmbedInput.Focus()
+	}
+}
+
+func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+
+	switch key {
+	case "esc":
+		a.settingsFocus = -1
+		a.blurSettingsInputs()
+		return a, nil
+	case "tab", "down":
+		if a.settingsFocus < 0 {
+			a.settingsFocus = 0
+		} else {
+			a.settingsFocus = (a.settingsFocus + 1) % 6
+		}
+		a.focusSettingsInput(a.settingsFocus)
+		return a, nil
+	case "shift+tab", "up":
+		if a.settingsFocus <= 0 {
+			a.settingsFocus = 5
+		} else {
+			a.settingsFocus--
+		}
+		a.focusSettingsInput(a.settingsFocus)
+		return a, nil
+	case "enter":
+		if a.settingsFocus == 4 {
+			return a, a.saveSettings()
+		}
+		if a.settingsFocus == 5 {
+			return a, a.triggerReindex()
+		}
+		if a.settingsFocus >= 0 && a.settingsFocus < 4 {
+			a.settingsFocus++
+			a.focusSettingsInput(a.settingsFocus)
+		}
+		return a, nil
+	case " ":
+		if a.settingsFocus == 4 {
+			return a, a.saveSettings()
+		}
+		if a.settingsFocus == 5 {
+			return a, a.triggerReindex()
+		}
+	}
+
+	if a.settingsFocus == -1 {
+		if key == "i" {
+			a.settingsFocus = 0
+			a.focusSettingsInput(0)
+		}
+		return a, nil
+	}
+
+	var cmd tea.Cmd
+	switch a.settingsFocus {
+	case 0:
+		a.setNameInput, cmd = a.setNameInput.Update(msg)
+	case 1:
+		a.setKeyInput, cmd = a.setKeyInput.Update(msg)
+	case 2:
+		a.setChatInput, cmd = a.setChatInput.Update(msg)
+	case 3:
+		a.setEmbedInput, cmd = a.setEmbedInput.Update(msg)
+	}
+	return a, cmd
+}
+
+func (a *App) triggerReindex() tea.Cmd {
+	if !a.ragSvc.IsReady() {
+		a.setToast("Set your Gemini API key first.", true)
+		return nil
+	}
+	a.ragIndexing = true
+	a.setToast("Re-indexing unindexed journals for RAG...", false)
+	return a.reindexMissingCmd()
+}
+
+func (a *App) saveSettings() tea.Cmd {
+	a.cfg.UserName = strings.TrimSpace(a.setNameInput.Value())
+	if a.cfg.UserName == "" {
+		a.cfg.UserName = "Friend"
+	}
+	a.cfg.GeminiAPIKey = strings.TrimSpace(a.setKeyInput.Value())
+	if v := strings.TrimSpace(a.setChatInput.Value()); v != "" {
+		a.cfg.ChatModel = v
+	}
+	if v := strings.TrimSpace(a.setEmbedInput.Value()); v != "" {
+		a.cfg.EmbedModel = v
+	}
+
+	a.gemini.SetCredentials(a.cfg.GeminiAPIKey, a.cfg.ChatModel, a.cfg.EmbedModel)
+
+	if err := a.cfg.Save(); err != nil {
+		a.setToast("Failed to save config: "+err.Error(), true)
+		return nil
+	}
+	a.setToast("Settings saved! RAG & Voice ready.", false)
+
+	if a.ragSvc.IsReady() {
+		a.ragIndexing = true
+		return a.reindexMissingCmd()
+	}
+	return nil
+}
+
+func (a *App) viewSettings(availHeight int) string {
+	p := a.styles.Palette
+	boxW := min(78, max(50, a.width-8))
+
+	field := func(idx int, label, view string) string {
+		prefix := "  "
+		lblStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext))
+		if a.settingsFocus == idx {
+			prefix = "▸ "
+			lblStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Primary))
+		}
+		return lblStyle.Render(prefix+label) + "\n    " + view
+	}
+
+	keyStatus := a.styles.BadgeWarn.Render("○ Not configured (RAG & Voice disabled)")
+	if a.gemini.HasAPIKey() {
+		keyStatus = a.styles.BadgeOK.Render("● Gemini API Key active (RAG + Voice enabled)")
+	}
+
+	var themeList []string
+	for _, t := range theme.All() {
+		st := a.styles.Tag
+		if t.ID == a.cfg.Theme {
+			st = a.styles.TagActive
+		}
+		themeList = append(themeList, st.Render(t.Name))
+	}
+
+	saveStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color(p.Subtext)).
+		Background(lipgloss.Color(p.Surface)).
+		Padding(0, 2)
+	saveLabel := "  Save  "
+	if a.settingsFocus == 4 {
+		saveStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color(p.Bg)).
+			Background(lipgloss.Color(p.Success)).
+			Padding(0, 2)
+		saveLabel = "▸ Save ◂"
+	}
+
+	reindexStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color(p.Subtext)).
+		Background(lipgloss.Color(p.Surface)).
+		Padding(0, 2)
+	reindexLabel := fmt.Sprintf("  Re-index RAG (%d)  ", a.store.IndexedChunkCount())
+	if a.settingsFocus == 5 {
+		reindexStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color(p.Bg)).
+			Background(lipgloss.Color(p.Secondary)).
+			Padding(0, 2)
+		reindexLabel = fmt.Sprintf("▸ Re-index RAG (%d) ◂", a.store.IndexedChunkCount())
+	}
+
+	actionRow := "  " + saveStyle.Render(saveLabel) + "   " + reindexStyle.Render(reindexLabel)
+
+	content := strings.Join([]string{
+		a.styles.Title.Render("✦ Mind Mate Settings"),
+		keyStatus,
+		"",
+		field(0, "Your Name", a.setNameInput.View()),
+		"",
+		field(1, "Gemini API Key (or set GEMINI_API_KEY env var)", a.setKeyInput.View()),
+		"",
+		field(2, "Gemini Chat & Voice Model", a.setChatInput.View()),
+		"",
+		field(3, "Gemini Embedding Model (RAG)", a.setEmbedInput.View()),
+		"",
+		a.styles.Subtitle.Render("Themes (Esc then [t] to cycle):"),
+		"  " + strings.Join(themeList, " "),
+		"",
+		a.styles.Muted.Render(fmt.Sprintf("SQLite Database: %s", a.cfg.DBPath)),
+		a.styles.Muted.Render(fmt.Sprintf("Config File:     %s (0600)", a.cfg.ConfigPath)),
+		"",
+		actionRow,
+	}, "\n")
+
+	card := a.styles.PanelFocused.Width(boxW).Padding(1, 3).Render(content)
+	return lipgloss.Place(a.width, availHeight, lipgloss.Center, lipgloss.Center, card)
+}
