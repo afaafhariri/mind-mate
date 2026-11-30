@@ -279,3 +279,50 @@ func TestUniversalQuitAndUnsavedDraftGuard(t *testing.T) {
 		t.Fatalf("expected tea.QuitMsg from Command Palette quit action")
 	}
 }
+
+func TestVaultUnlockFlowInTUI(t *testing.T) {
+	dbPath := t.TempDir() + "/locked.db"
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := st.EnableEncryption("vault-pass-42"); err != nil {
+		t.Fatalf("enable encryption: %v", err)
+	}
+	_ = st.Close()
+
+	// Reopen locked store and verify TUI renders unlock screen
+	lockedStore, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen locked db: %v", err)
+	}
+	defer lockedStore.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DBPath = dbPath
+	gemini := rag.NewGeminiClient("", cfg.ChatModel, cfg.EmbedModel)
+	ragSvc := rag.NewService(lockedStore, gemini)
+	tr := voice.NewGeminiTranscriber(gemini)
+
+	app := NewApp(cfg, lockedStore, gemini, ragSvc, nil, tr, true)
+	app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if !app.vaultLocked {
+		t.Fatalf("expected TUI to launch locked when vault is encrypted")
+	}
+	if !strings.Contains(app.View(), "Mind Mate Vault") {
+		t.Fatalf("expected Vault Unlock screen to render")
+	}
+
+	// Type passphrase and press Enter -> run returned unlock cmd -> feed vaultUnlockedMsg back
+	for _, r := range "vault-pass-42" {
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	_, unlockCmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if unlockCmd == nil {
+		t.Fatalf("expected unlock cmd on Enter")
+	}
+	app.Update(unlockCmd())
+	if app.vaultLocked {
+		t.Fatalf("expected vault to be unlocked after valid passphrase")
+	}
+}

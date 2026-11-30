@@ -42,7 +42,7 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if a.settingsFocus < 0 {
 			a.settingsFocus = 0
 		} else {
-			a.settingsFocus = (a.settingsFocus + 1) % 7
+			a.settingsFocus = (a.settingsFocus + 1) % 8
 		}
 		a.focusSettingsInput(a.settingsFocus)
 		return a, nil
@@ -74,6 +74,9 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case 6: // Re-index -> Save
 			a.settingsFocus = 5
 			return a, nil
+		case 7: // Vault Lock -> Re-index
+			a.settingsFocus = 6
+			return a, nil
 		}
 	case "right", "l":
 		switch a.settingsFocus {
@@ -87,6 +90,9 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case 5: // Save -> Re-index
 			a.settingsFocus = 6
 			return a, nil
+		case 6: // Re-index -> Vault Lock
+			a.settingsFocus = 7
+			return a, nil
 		}
 	case "alt+s", "f5":
 		return a, a.saveSettings()
@@ -96,6 +102,9 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return a, a.saveSettings()
 		case 6:
 			return a, a.triggerReindex()
+		case 7:
+			a.openVaultModal(!a.store.IsEncrypted())
+			return a, nil
 		default:
 			if a.settingsFocus >= 0 && a.settingsFocus < 5 {
 				a.settingsFocus++
@@ -104,11 +113,14 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	case " ":
-		if a.settingsFocus == 5 {
+		switch a.settingsFocus {
+		case 5:
 			return a, a.saveSettings()
-		}
-		if a.settingsFocus == 6 {
+		case 6:
 			return a, a.triggerReindex()
+		case 7:
+			a.openVaultModal(!a.store.IsEncrypted())
+			return a, nil
 		}
 	}
 
@@ -194,10 +206,15 @@ func (a *App) viewSettings(availHeight int) string {
 		return lblStyle.Render(truncate(prefix+label, innerW)) + "\n    " + view
 	}
 
-	keyStatus := a.styles.BadgeWarn.Render("○ Not configured (RAG & Voice disabled)")
+	keyStatus := a.styles.BadgeWarn.Render("○ No API Key")
 	if a.gemini.HasAPIKey() {
-		keyStatus = a.styles.BadgeOK.Render("● Gemini API Key active (RAG + Voice enabled)")
+		keyStatus = a.styles.BadgeOK.Render("● Gemini Active")
 	}
+	vaultStatus := a.styles.Muted.Render("🔓 Unencrypted")
+	if a.store.IsEncrypted() {
+		vaultStatus = a.styles.BadgeOK.Render("🔒 AES-256 Vault")
+	}
+	statusLine := keyStatus + "  " + vaultStatus
 
 	var themeList []string
 	for _, t := range theme.All() {
@@ -237,7 +254,28 @@ func (a *App) viewSettings(availHeight int) string {
 		reindexLabel = fmt.Sprintf("▸ Re-index RAG (%d) ◂", a.store.IndexedChunkCount())
 	}
 
-	actionRow := "  " + saveStyle.Render(saveLabel) + "  " + reindexStyle.Render(reindexLabel)
+	vaultStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color(p.Subtext)).
+		Background(lipgloss.Color(p.Surface)).
+		Padding(0, 1)
+	vaultBtnText := "🔒 Encrypt Vault"
+	if a.store.IsEncrypted() {
+		vaultBtnText = "🔓 Disable Lock"
+	}
+	if a.settingsFocus == 7 {
+		vaultStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color(p.Bg)).
+			Background(lipgloss.Color(p.Tertiary)).
+			Padding(0, 1)
+		vaultBtnText = "▸ " + vaultBtnText + " ◂"
+	}
+
+	actionRow := components.WrapPills("  ", []string{
+		saveStyle.Render(saveLabel),
+		reindexStyle.Render(reindexLabel),
+		vaultStyle.Render(vaultBtnText),
+	}, innerW)
 
 	themeHeader := a.styles.Subtitle.Render("  Themes (←/→ to switch):")
 	if a.settingsFocus == 4 {
@@ -246,7 +284,7 @@ func (a *App) viewSettings(availHeight int) string {
 
 	compact := availHeight < 24
 	var rows []string
-	rows = append(rows, a.styles.Title.Render("✦ Mind Mate Settings")+"  "+keyStatus)
+	rows = append(rows, a.styles.Title.Render("✦ Mind Mate Settings")+"  "+statusLine)
 	if !compact {
 		rows = append(rows, "")
 	}

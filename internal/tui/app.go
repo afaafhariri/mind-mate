@@ -181,11 +181,21 @@ type App struct {
 	orbSpring      harmonica.Spring
 
 	// Settings view state (TabSettings)
-	settingsFocus   int // 0=name, 1=apiKey, 2=chatModel, 3=embedModel
-	setNameInput    textinput.Model
-	setKeyInput     textinput.Model
-	setChatInput    textinput.Model
-	setEmbedInput   textinput.Model
+	settingsFocus int // 0=name, 1=apiKey, 2=chatModel, 3=embedModel, 4=theme, 5=save, 6=reindex, 7=vault
+	setNameInput  textinput.Model
+	setKeyInput   textinput.Model
+	setChatInput  textinput.Model
+	setEmbedInput textinput.Model
+
+	// Vault encryption & unlock state (v1.1)
+	vaultLocked     bool
+	vaultBusy       bool
+	vaultErr        string
+	unlockInput     textinput.Model
+	vaultModalMode  int // 0=closed, 1=enable, 2=disable
+	vaultModalFocus int
+	vaultPass1      textinput.Model
+	vaultPass2      textinput.Model
 }
 
 // NewApp wires up the complete Bubble Tea application.
@@ -229,6 +239,13 @@ func NewApp(cfg *config.Config, st *store.Store, gemini *rag.GeminiClient, ragSv
 	setEmbed.Placeholder = config.DefaultEmbedModel
 	setEmbed.SetValue(cfg.EmbedModel)
 
+	unlockIn := newPassphraseInput("Enter vault passphrase...")
+	locked := st != nil && st.IsLocked()
+	if locked {
+		topic.Blur()
+		unlockIn.Focus()
+	}
+
 	app := &App{
 		cfg:             cfg,
 		store:           st,
@@ -239,7 +256,7 @@ func NewApp(cfg *config.Config, st *store.Store, gemini *rag.GeminiClient, ragSv
 		styles:          styles,
 		width:           108,
 		height:          32,
-		showSplash:      !noSplash && !cfg.NoSplash,
+		showSplash:      !noSplash && !cfg.NoSplash && !locked,
 		splashUntil:     time.Now().Add(950 * time.Millisecond),
 		now:             time.Now(),
 		activeTab:       TabWrite,
@@ -266,6 +283,10 @@ func NewApp(cfg *config.Config, st *store.Store, gemini *rag.GeminiClient, ragSv
 		setKeyInput:     setKey,
 		setChatInput:    setChat,
 		setEmbedInput:   setEmbed,
+		vaultLocked:     locked,
+		unlockInput:     unlockIn,
+		vaultPass1:      newPassphraseInput("Passphrase (min 4 chars)"),
+		vaultPass2:      newPassphraseInput("Re-enter passphrase"),
 	}
 
 	return app
@@ -283,11 +304,13 @@ func (a *App) SetSplashHold(hold bool) {
 func (a *App) Init() tea.Cmd {
 	cmds := []tea.Cmd{
 		textinput.Blink,
-		a.loadJournalsCmd(),
-		a.loadAnalyticsCmd(),
 		a.animTickCmd(),
 		a.clockTickCmd(),
 	}
+	if a.vaultLocked {
+		return tea.Batch(cmds...)
+	}
+	cmds = append(cmds, a.loadJournalsCmd(), a.loadAnalyticsCmd())
 	if a.ragSvc != nil && a.ragSvc.IsReady() {
 		a.ragIndexing = true
 		cmds = append(cmds, a.reindexMissingCmd())
@@ -489,6 +512,40 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, readNextStreamChunkCmd(msg.stream)
 
+	case vaultUnlockedMsg:
+		a.vaultBusy = false
+		if msg.err != nil {
+			a.vaultErr = msg.err.Error()
+			a.unlockInput.SetValue("")
+			return a, nil
+		}
+		a.vaultLocked = false
+		a.vaultErr = ""
+		a.unlockInput.SetValue("")
+		a.unlockInput.Blur()
+		a.syncWriteFocus()
+		a.setToast("Vault unlocked!", false)
+		cmds = append(cmds, a.loadJournalsCmd(), a.loadAnalyticsCmd())
+		if a.ragSvc != nil && a.ragSvc.IsReady() {
+			a.ragIndexing = true
+			cmds = append(cmds, a.reindexMissingCmd())
+		}
+		return a, tea.Batch(cmds...)
+
+	case vaultToggledMsg:
+		a.vaultBusy = false
+		if msg.err != nil {
+			a.vaultErr = msg.err.Error()
+			return a, nil
+		}
+		a.closeVaultModal()
+		if msg.enabled {
+			a.setToast("🔒 Vault encryption enabled (AES-256-GCM)!", false)
+		} else {
+			a.setToast("🔓 Vault encryption disabled.", false)
+		}
+		return a, tea.Batch(a.loadJournalsCmd(), a.loadAnalyticsCmd())
+
 	case tea.KeyMsg:
 		return a.handleKey(msg)
 	}
@@ -498,6 +555,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+
+	// Locked vault gate takes full control until unlocked (Ctrl+C / Ctrl+Q still exits).
+	if a.vaultLocked {
+		return a.updateVaultUnlock(msg)
+	}
 
 	// Splash screen handling (allow Ctrl+C/Ctrl+Q/q quit, 't' to cycle themes in hold mode, any other key continues).
 	if a.showSplash {
@@ -517,6 +579,11 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Universal quit from anywhere (even while typing or inside overlays), with unsaved draft protection.
 	if key == "ctrl+c" || key == "ctrl+q" {
 		return a, a.requestQuit()
+	}
+
+	// Vault enable/disable modal inside Settings.
+	if a.vaultModalMode != 0 {
+		return a.updateVaultModal(msg)
 	}
 
 	// Command Palette toggle (Ctrl+K from anywhere).
@@ -901,8 +968,16 @@ func (a *App) View() string {
 		return "Mind Mate needs a slightly larger terminal window (min 40×14)."
 	}
 
+	if a.vaultLocked {
+		return a.renderVaultUnlock()
+	}
+
 	if a.showSplash {
 		return a.renderSplash()
+	}
+
+	if a.vaultModalMode != 0 {
+		return a.renderVaultModal()
 	}
 
 	if a.showPalette {

@@ -11,8 +11,12 @@ import (
 	"github.com/afaafhariri/mind-mate/internal/domain"
 )
 
-// ReplaceJournalChunks atomically replaces all vector chunks for a journal and updates the RAM cache.
+// ReplaceJournalChunks atomically replaces all vector chunks for a journal (encrypting content if vault is active).
 func (s *Store) ReplaceJournalChunks(journalID int64, chunks []domain.JournalChunk) error {
+	if _, _, err := s.activeCipher(); err != nil {
+		return err
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -25,11 +29,15 @@ func (s *Store) ReplaceJournalChunks(journalID int64, chunks []domain.JournalChu
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	for i, ch := range chunks {
+		storedContent, err := s.encryptField(ch.Content)
+		if err != nil {
+			return fmt.Errorf("encrypt chunk %d: %w", i, err)
+		}
 		blob := encodeFloat32Slice(ch.Embedding)
 		if _, err := tx.Exec(`
 			INSERT INTO journal_chunks (journal_id, chunk_index, content, embedding, created_at)
 			VALUES (?, ?, ?, ?, ?)
-		`, journalID, i, ch.Content, blob, now); err != nil {
+		`, journalID, i, storedContent, blob, now); err != nil {
 			return fmt.Errorf("insert chunk %d: %w", i, err)
 		}
 	}
@@ -41,8 +49,15 @@ func (s *Store) ReplaceJournalChunks(journalID int64, chunks []domain.JournalChu
 	return s.ReloadVectorCache()
 }
 
-// ReloadVectorCache loads all journal embeddings into memory for sub-millisecond cosine search.
+// ReloadVectorCache loads all journal embeddings into memory (decrypted in RAM while unlocked).
 func (s *Store) ReloadVectorCache() error {
+	if s.IsLocked() {
+		s.vecMu.Lock()
+		s.vecCache = nil
+		s.vecMu.Unlock()
+		return nil
+	}
+
 	rows, err := s.db.Query(`
 		SELECT c.id, c.journal_id, j.topic, j.created_at, j.mood_score, j.primary_emotion, c.content, c.embedding
 		FROM journal_chunks c
@@ -56,12 +71,21 @@ func (s *Store) ReloadVectorCache() error {
 	var loaded []cachedVector
 	for rows.Next() {
 		var cv cachedVector
-		var createdStr string
+		var rawTopic, rawEmotion, rawContent, createdStr string
 		var blob []byte
 		if err := rows.Scan(
-			&cv.ChunkID, &cv.JournalID, &cv.JournalTopic, &createdStr,
-			&cv.MoodScore, &cv.Emotion, &cv.Content, &blob,
+			&cv.ChunkID, &cv.JournalID, &rawTopic, &createdStr,
+			&cv.MoodScore, &rawEmotion, &rawContent, &blob,
 		); err != nil {
+			return err
+		}
+		if cv.JournalTopic, err = s.decryptField(rawTopic); err != nil {
+			return err
+		}
+		if cv.Emotion, err = s.decryptField(rawEmotion); err != nil {
+			return err
+		}
+		if cv.Content, err = s.decryptField(rawContent); err != nil {
 			return err
 		}
 		cv.JournalDate = parseTimestamp(createdStr).Unix()
@@ -189,49 +213,100 @@ func (s *Store) HybridSearch(queryText string, queryEmbedding []float32, topK in
 		}
 	}
 
-	// 2. SQLite FTS5 BM25 keyword ranking.
-	ftsQuery := sanitizeFTSQuery(queryText)
-	if ftsQuery != "" {
-		rows, err := s.db.Query(`
-			SELECT j.id, j.topic, j.body, j.mood_score, j.primary_emotion, j.created_at
-			FROM journals_fts f
-			JOIN journals j ON j.id = f.rowid
-			WHERE journals_fts MATCH ?
-			ORDER BY bm25(journals_fts)
-			LIMIT ?
-		`, ftsQuery, topK*2)
-		if err == nil {
-			rank := 0
-			for rows.Next() {
-				var id int64
-				var topic, body, emotion, createdStr string
-				var mood int
-				if scanErr := rows.Scan(&id, &topic, &body, &mood, &emotion, &createdStr); scanErr != nil {
-					continue
+	// 2. Keyword ranking: SQLite FTS5 when unencrypted, or in-memory decrypted matching when encrypted.
+	if s.IsEncrypted() {
+		terms := extractQueryTerms(queryText)
+		if len(terms) > 0 {
+			if all, lerr := s.ListJournals(domain.SortNewest, ""); lerr == nil {
+				type kwMatch struct {
+					j    domain.Journal
+					hits int
 				}
-				rrf := 1.0 / (rrfK + float64(rank+1))
-				if existing, ok := byJournal[id]; ok {
-					existing.score += rrf
-				} else {
-					snippet := body
-					if len(snippet) > 900 {
-						snippet = snippet[:900] + "..."
+				var matches []kwMatch
+				for _, j := range all {
+					hay := strings.ToLower(j.Topic + " " + j.Body + " " + j.PrimaryEmotion + " " + strings.Join(j.Triggers, " "))
+					hits := 0
+					for _, t := range terms {
+						if strings.Contains(hay, t) {
+							hits++
+						}
 					}
-					byJournal[id] = &candidate{
-						chunk: domain.RetrievedChunk{
-							JournalID:    id,
-							JournalTopic: topic,
-							JournalDate:  parseTimestamp(createdStr),
-							MoodScore:    mood,
-							Emotion:      emotion,
-							Content:      snippet,
-						},
-						score: rrf,
+					if hits > 0 {
+						matches = append(matches, kwMatch{j: j, hits: hits})
 					}
 				}
-				rank++
+				sort.Slice(matches, func(i, j int) bool {
+					return matches[i].hits > matches[j].hits
+				})
+				limit := min(len(matches), topK*2)
+				for rank, m := range matches[:limit] {
+					rrf := 1.0 / (rrfK + float64(rank+1))
+					if existing, ok := byJournal[m.j.ID]; ok {
+						existing.score += rrf
+					} else {
+						snippet := m.j.Body
+						if len(snippet) > 900 {
+							snippet = snippet[:900] + "..."
+						}
+						byJournal[m.j.ID] = &candidate{
+							chunk: domain.RetrievedChunk{
+								JournalID:    m.j.ID,
+								JournalTopic: m.j.Topic,
+								JournalDate:  m.j.CreatedAt,
+								MoodScore:    m.j.MoodScore,
+								Emotion:      m.j.PrimaryEmotion,
+								Content:      snippet,
+							},
+							score: rrf,
+						}
+					}
+				}
 			}
-			rows.Close()
+		}
+	} else {
+		ftsQuery := sanitizeFTSQuery(queryText)
+		if ftsQuery != "" {
+			rows, err := s.db.Query(`
+				SELECT j.id, j.topic, j.body, j.mood_score, j.primary_emotion, j.created_at
+				FROM journals_fts f
+				JOIN journals j ON j.id = f.rowid
+				WHERE journals_fts MATCH ?
+				ORDER BY bm25(journals_fts)
+				LIMIT ?
+			`, ftsQuery, topK*2)
+			if err == nil {
+				rank := 0
+				for rows.Next() {
+					var id int64
+					var topic, body, emotion, createdStr string
+					var mood int
+					if scanErr := rows.Scan(&id, &topic, &body, &mood, &emotion, &createdStr); scanErr != nil {
+						continue
+					}
+					rrf := 1.0 / (rrfK + float64(rank+1))
+					if existing, ok := byJournal[id]; ok {
+						existing.score += rrf
+					} else {
+						snippet := body
+						if len(snippet) > 900 {
+							snippet = snippet[:900] + "..."
+						}
+						byJournal[id] = &candidate{
+							chunk: domain.RetrievedChunk{
+								JournalID:    id,
+								JournalTopic: topic,
+								JournalDate:  parseTimestamp(createdStr),
+								MoodScore:    mood,
+								Emotion:      emotion,
+								Content:      snippet,
+							},
+							score: rrf,
+						}
+					}
+					rank++
+				}
+				rows.Close()
+			}
 		}
 	}
 
@@ -277,8 +352,7 @@ func (s *Store) HybridSearch(queryText string, queryEmbedding []float32, topK in
 	return results, nil
 }
 
-func sanitizeFTSQuery(raw string) string {
-	// Keep alphanumeric words and join with OR for forgiving FTS5 matching.
+func extractQueryTerms(raw string) []string {
 	var terms []string
 	var cur strings.Builder
 	for _, r := range strings.ToLower(raw) {
@@ -287,7 +361,7 @@ func sanitizeFTSQuery(raw string) string {
 		} else if cur.Len() > 0 {
 			word := cur.String()
 			if len(word) >= 2 && !isStopWord(word) {
-				terms = append(terms, `"`+word+`"`)
+				terms = append(terms, word)
 			}
 			cur.Reset()
 		}
@@ -295,13 +369,22 @@ func sanitizeFTSQuery(raw string) string {
 	if cur.Len() > 0 {
 		word := cur.String()
 		if len(word) >= 2 && !isStopWord(word) {
-			terms = append(terms, `"`+word+`"`)
+			terms = append(terms, word)
 		}
 	}
-	if len(terms) == 0 {
+	return terms
+}
+
+func sanitizeFTSQuery(raw string) string {
+	rawTerms := extractQueryTerms(raw)
+	if len(rawTerms) == 0 {
 		return ""
 	}
-	return strings.Join(terms, " OR ")
+	quoted := make([]string, len(rawTerms))
+	for i, t := range rawTerms {
+		quoted[i] = `"` + t + `"`
+	}
+	return strings.Join(quoted, " OR ")
 }
 
 func isStopWord(w string) bool {

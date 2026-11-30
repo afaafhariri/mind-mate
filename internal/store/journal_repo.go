@@ -12,8 +12,13 @@ import (
 	"github.com/afaafhariri/mind-mate/internal/domain"
 )
 
-// CreateJournal inserts a new journal entry and updates the FTS5 index.
+// CreateJournal inserts a new journal entry (transparently encrypted when vault is enabled).
 func (s *Store) CreateJournal(j *domain.Journal) error {
+	_, encrypted, err := s.activeCipher()
+	if err != nil {
+		return err
+	}
+
 	now := time.Now().UTC()
 	if j.CreatedAt.IsZero() {
 		j.CreatedAt = now
@@ -21,6 +26,23 @@ func (s *Store) CreateJournal(j *domain.Journal) error {
 	j.UpdatedAt = now
 
 	triggersJSON, err := marshalTriggers(j.Triggers)
+	if err != nil {
+		return err
+	}
+
+	storedTopic, err := s.encryptField(j.Topic)
+	if err != nil {
+		return err
+	}
+	storedBody, err := s.encryptField(j.Body)
+	if err != nil {
+		return err
+	}
+	storedEmotion, err := s.encryptField(j.PrimaryEmotion)
+	if err != nil {
+		return err
+	}
+	storedTriggers, err := s.encryptField(triggersJSON)
 	if err != nil {
 		return err
 	}
@@ -35,8 +57,8 @@ func (s *Store) CreateJournal(j *domain.Journal) error {
 		INSERT INTO journals (topic, body, mood_score, anxiety_level, sleep_quality, primary_emotion, triggers_json, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		j.Topic, j.Body, j.MoodScore, j.AnxietyLevel, j.SleepQuality,
-		j.PrimaryEmotion, triggersJSON, j.CreatedAt.Format(time.RFC3339), j.UpdatedAt.Format(time.RFC3339),
+		storedTopic, storedBody, j.MoodScore, j.AnxietyLevel, j.SleepQuality,
+		storedEmotion, storedTriggers, j.CreatedAt.Format(time.RFC3339), j.UpdatedAt.Format(time.RFC3339),
 	)
 	if err != nil {
 		return fmt.Errorf("insert journal: %w", err)
@@ -48,22 +70,46 @@ func (s *Store) CreateJournal(j *domain.Journal) error {
 	}
 	j.ID = id
 
-	triggersText := strings.Join(j.Triggers, " ")
-	if _, err := tx.Exec(`
-		INSERT INTO journals_fts (rowid, topic, body, primary_emotion, triggers_text)
-		VALUES (?, ?, ?, ?, ?)
-	`, j.ID, j.Topic, j.Body, j.PrimaryEmotion, triggersText); err != nil {
-		return fmt.Errorf("insert fts: %w", err)
+	if !encrypted {
+		triggersText := strings.Join(j.Triggers, " ")
+		if _, err := tx.Exec(`
+			INSERT INTO journals_fts (rowid, topic, body, primary_emotion, triggers_text)
+			VALUES (?, ?, ?, ?, ?)
+		`, j.ID, j.Topic, j.Body, j.PrimaryEmotion, triggersText); err != nil {
+			return fmt.Errorf("insert fts: %w", err)
+		}
 	}
 
 	return tx.Commit()
 }
 
-// UpdateJournal modifies an existing journal entry and refreshes the FTS5 index.
+// UpdateJournal modifies an existing journal entry (transparently encrypted when vault is enabled).
 func (s *Store) UpdateJournal(j *domain.Journal) error {
+	_, encrypted, err := s.activeCipher()
+	if err != nil {
+		return err
+	}
+
 	j.UpdatedAt = time.Now().UTC()
 
 	triggersJSON, err := marshalTriggers(j.Triggers)
+	if err != nil {
+		return err
+	}
+
+	storedTopic, err := s.encryptField(j.Topic)
+	if err != nil {
+		return err
+	}
+	storedBody, err := s.encryptField(j.Body)
+	if err != nil {
+		return err
+	}
+	storedEmotion, err := s.encryptField(j.PrimaryEmotion)
+	if err != nil {
+		return err
+	}
+	storedTriggers, err := s.encryptField(triggersJSON)
 	if err != nil {
 		return err
 	}
@@ -74,20 +120,21 @@ func (s *Store) UpdateJournal(j *domain.Journal) error {
 	}
 	defer tx.Rollback()
 
-	// Fetch old values to remove from external-content FTS5 table accurately.
-	var oldTopic, oldBody, oldEmotion, oldTriggersJSON string
-	err = tx.QueryRow(`SELECT topic, body, primary_emotion, triggers_json FROM journals WHERE id = ?`, j.ID).
-		Scan(&oldTopic, &oldBody, &oldEmotion, &oldTriggersJSON)
-	if err != nil {
-		return fmt.Errorf("load old journal for update: %w", err)
-	}
-	oldTriggers := unmarshalTriggers(oldTriggersJSON)
+	if !encrypted {
+		var oldTopic, oldBody, oldEmotion, oldTriggersJSON string
+		err = tx.QueryRow(`SELECT topic, body, primary_emotion, triggers_json FROM journals WHERE id = ?`, j.ID).
+			Scan(&oldTopic, &oldBody, &oldEmotion, &oldTriggersJSON)
+		if err != nil {
+			return fmt.Errorf("load old journal for update: %w", err)
+		}
+		oldTriggers := unmarshalTriggers(oldTriggersJSON)
 
-	if _, err := tx.Exec(`
-		INSERT INTO journals_fts (journals_fts, rowid, topic, body, primary_emotion, triggers_text)
-		VALUES ('delete', ?, ?, ?, ?, ?)
-	`, j.ID, oldTopic, oldBody, oldEmotion, strings.Join(oldTriggers, " ")); err != nil {
-		return fmt.Errorf("delete old fts: %w", err)
+		if _, err := tx.Exec(`
+			INSERT INTO journals_fts (journals_fts, rowid, topic, body, primary_emotion, triggers_text)
+			VALUES ('delete', ?, ?, ?, ?, ?)
+		`, j.ID, oldTopic, oldBody, oldEmotion, strings.Join(oldTriggers, " ")); err != nil {
+			return fmt.Errorf("delete old fts: %w", err)
+		}
 	}
 
 	if _, err := tx.Exec(`
@@ -96,45 +143,54 @@ func (s *Store) UpdateJournal(j *domain.Journal) error {
 		    primary_emotion = ?, triggers_json = ?, updated_at = ?
 		WHERE id = ?
 	`,
-		j.Topic, j.Body, j.MoodScore, j.AnxietyLevel, j.SleepQuality,
-		j.PrimaryEmotion, triggersJSON, j.UpdatedAt.Format(time.RFC3339), j.ID,
+		storedTopic, storedBody, j.MoodScore, j.AnxietyLevel, j.SleepQuality,
+		storedEmotion, storedTriggers, j.UpdatedAt.Format(time.RFC3339), j.ID,
 	); err != nil {
 		return fmt.Errorf("update journal: %w", err)
 	}
 
-	if _, err := tx.Exec(`
-		INSERT INTO journals_fts (rowid, topic, body, primary_emotion, triggers_text)
-		VALUES (?, ?, ?, ?, ?)
-	`, j.ID, j.Topic, j.Body, j.PrimaryEmotion, strings.Join(j.Triggers, " ")); err != nil {
-		return fmt.Errorf("reinsert fts: %w", err)
+	if !encrypted {
+		if _, err := tx.Exec(`
+			INSERT INTO journals_fts (rowid, topic, body, primary_emotion, triggers_text)
+			VALUES (?, ?, ?, ?, ?)
+		`, j.ID, j.Topic, j.Body, j.PrimaryEmotion, strings.Join(j.Triggers, " ")); err != nil {
+			return fmt.Errorf("reinsert fts: %w", err)
+		}
 	}
 
 	return tx.Commit()
 }
 
-// DeleteJournal removes a journal entry, its FTS5 entry, and cascaded chunks.
+// DeleteJournal removes a journal entry, its FTS5 entry (if unencrypted), and cascaded chunks.
 func (s *Store) DeleteJournal(id int64) error {
+	_, encrypted, err := s.activeCipher()
+	if err != nil {
+		return err
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	var oldTopic, oldBody, oldEmotion, oldTriggersJSON string
-	err = tx.QueryRow(`SELECT topic, body, primary_emotion, triggers_json FROM journals WHERE id = ?`, id).
-		Scan(&oldTopic, &oldBody, &oldEmotion, &oldTriggersJSON)
-	if err == sql.ErrNoRows {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	oldTriggers := unmarshalTriggers(oldTriggersJSON)
+	if !encrypted {
+		var oldTopic, oldBody, oldEmotion, oldTriggersJSON string
+		err = tx.QueryRow(`SELECT topic, body, primary_emotion, triggers_json FROM journals WHERE id = ?`, id).
+			Scan(&oldTopic, &oldBody, &oldEmotion, &oldTriggersJSON)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		oldTriggers := unmarshalTriggers(oldTriggersJSON)
 
-	_, _ = tx.Exec(`
-		INSERT INTO journals_fts (journals_fts, rowid, topic, body, primary_emotion, triggers_text)
-		VALUES ('delete', ?, ?, ?, ?, ?)
-	`, id, oldTopic, oldBody, oldEmotion, strings.Join(oldTriggers, " "))
+		_, _ = tx.Exec(`
+			INSERT INTO journals_fts (journals_fts, rowid, topic, body, primary_emotion, triggers_text)
+			VALUES ('delete', ?, ?, ?, ?, ?)
+		`, id, oldTopic, oldBody, oldEmotion, strings.Join(oldTriggers, " "))
+	}
 
 	if _, err := tx.Exec(`DELETE FROM journals WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete journal: %w", err)
@@ -148,38 +204,48 @@ func (s *Store) DeleteJournal(id int64) error {
 	return nil
 }
 
-// GetJournal fetches a single journal by ID.
+// GetJournal fetches and decrypts a single journal by ID.
 func (s *Store) GetJournal(id int64) (*domain.Journal, error) {
+	if _, _, err := s.activeCipher(); err != nil {
+		return nil, err
+	}
+
 	row := s.db.QueryRow(`
 		SELECT id, topic, body, mood_score, anxiety_level, sleep_quality,
 		       primary_emotion, triggers_json, created_at, updated_at
 		FROM journals
 		WHERE id = ?
 	`, id)
-	j, err := scanJournal(row)
+	j, err := s.scanJournal(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	return j, err
 }
 
-// ListJournals returns journals sorted by the chosen ordering, with optional substring/FTS filtering.
+// ListJournals returns decrypted journals sorted and optionally filtered by query.
 func (s *Store) ListJournals(sortBy domain.SortOrder, query string) ([]domain.Journal, error) {
+	_, encrypted, err := s.activeCipher()
+	if err != nil {
+		return nil, err
+	}
+
 	orderSQL := "created_at DESC, id DESC"
 	switch sortBy {
 	case domain.SortOldest:
 		orderSQL = "created_at ASC, id ASC"
 	case domain.SortAlphabetical:
-		orderSQL = "LOWER(topic) ASC, created_at DESC"
+		if !encrypted {
+			orderSQL = "LOWER(topic) ASC, created_at DESC"
+		}
 	case domain.SortHighestMood:
 		orderSQL = "mood_score DESC, created_at DESC"
 	}
 
 	q := strings.TrimSpace(query)
 	var rows *sql.Rows
-	var err error
 
-	if q == "" {
+	if q == "" || encrypted {
 		rows, err = s.db.Query(`
 			SELECT id, topic, body, mood_score, anxiety_level, sleep_quality,
 			       primary_emotion, triggers_json, created_at, updated_at
@@ -199,15 +265,48 @@ func (s *Store) ListJournals(sortBy domain.SortOrder, query string) ([]domain.Jo
 	}
 	defer rows.Close()
 
+	qLower := strings.ToLower(q)
 	var result []domain.Journal
 	for rows.Next() {
-		j, scanErr := scanJournal(rows)
+		j, scanErr := s.scanJournal(rows)
 		if scanErr != nil {
 			return nil, scanErr
 		}
+		if encrypted && qLower != "" && !matchesJournalQuery(j, qLower) {
+			continue
+		}
 		result = append(result, *j)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if encrypted && sortBy == domain.SortAlphabetical {
+		sort.Slice(result, func(i, j int) bool {
+			li := strings.ToLower(result[i].Topic)
+			lj := strings.ToLower(result[j].Topic)
+			if li != lj {
+				return li < lj
+			}
+			return result[i].CreatedAt.After(result[j].CreatedAt)
+		})
+	}
+
+	return result, nil
+}
+
+func matchesJournalQuery(j *domain.Journal, qLower string) bool {
+	if strings.Contains(strings.ToLower(j.Topic), qLower) ||
+		strings.Contains(strings.ToLower(j.Body), qLower) ||
+		strings.Contains(strings.ToLower(j.PrimaryEmotion), qLower) {
+		return true
+	}
+	for _, t := range j.Triggers {
+		if strings.Contains(strings.ToLower(t), qLower) {
+			return true
+		}
+	}
+	return false
 }
 
 // ComputeAnalytics calculates 100% deterministic local mental wellbeing metrics for the dashboard.
@@ -513,17 +612,31 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanJournal(r rowScanner) (*domain.Journal, error) {
+func (s *Store) scanJournal(r rowScanner) (*domain.Journal, error) {
 	var j domain.Journal
-	var triggersJSON, createdStr, updatedStr string
+	var rawTopic, rawBody, rawEmotion, rawTriggersJSON, createdStr, updatedStr string
 	if err := r.Scan(
-		&j.ID, &j.Topic, &j.Body,
+		&j.ID, &rawTopic, &rawBody,
 		&j.MoodScore, &j.AnxietyLevel, &j.SleepQuality,
-		&j.PrimaryEmotion, &triggersJSON, &createdStr, &updatedStr,
+		&rawEmotion, &rawTriggersJSON, &createdStr, &updatedStr,
 	); err != nil {
 		return nil, err
 	}
-	j.Triggers = unmarshalTriggers(triggersJSON)
+	var err error
+	if j.Topic, err = s.decryptField(rawTopic); err != nil {
+		return nil, err
+	}
+	if j.Body, err = s.decryptField(rawBody); err != nil {
+		return nil, err
+	}
+	if j.PrimaryEmotion, err = s.decryptField(rawEmotion); err != nil {
+		return nil, err
+	}
+	decTriggers, err := s.decryptField(rawTriggersJSON)
+	if err != nil {
+		return nil, err
+	}
+	j.Triggers = unmarshalTriggers(decTriggers)
 	j.CreatedAt = parseTimestamp(createdStr)
 	j.UpdatedAt = parseTimestamp(updatedStr)
 	return &j, nil

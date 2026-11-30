@@ -7,13 +7,20 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/afaafhariri/mind-mate/internal/crypto"
 	_ "modernc.org/sqlite"
 )
 
-// Store manages the local SQLite database and in-memory vector cache.
+// Store manages the local SQLite database, optional AES-256-GCM vault cipher, and in-memory vector cache.
 type Store struct {
 	db     *sql.DB
 	dbPath string
+
+	vaultMu       sync.RWMutex
+	vaultEnabled  bool
+	vaultSalt     []byte
+	vaultVerifier string
+	cipher        *crypto.VaultCipher
 
 	vecMu    sync.RWMutex
 	vecCache []cachedVector
@@ -70,9 +77,16 @@ func Open(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("migrate sqlite: %w", err)
 	}
 
-	if err := s.ReloadVectorCache(); err != nil {
+	if err := s.loadVaultMeta(); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("load vector cache: %w", err)
+		return nil, fmt.Errorf("load vault metadata: %w", err)
+	}
+
+	if !s.IsLocked() {
+		if err := s.ReloadVectorCache(); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("load vector cache: %w", err)
+		}
 	}
 
 	return s, nil
@@ -123,6 +137,13 @@ func (s *Store) migrate() error {
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_journal_chunks_journal_id ON journal_chunks(journal_id);
+
+	CREATE TABLE IF NOT EXISTS vault_meta (
+		id       INTEGER PRIMARY KEY CHECK (id = 1),
+		enabled  INTEGER NOT NULL DEFAULT 0,
+		salt     TEXT    NOT NULL DEFAULT '',
+		verifier TEXT    NOT NULL DEFAULT ''
+	);
 	`
 
 	_, err := s.db.Exec(schema)

@@ -51,6 +51,10 @@ func main() {
 	defer st.Close()
 
 	if *exportJSON {
+		if st.IsLocked() {
+			fmt.Fprintln(os.Stderr, "mindmate: vault is encrypted — disable encryption in Settings before exporting plaintext JSON")
+			os.Exit(1)
+		}
 		journals, err := st.ListJournals(domain.SortOldest, "")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "mindmate: export failed: %v\n", err)
