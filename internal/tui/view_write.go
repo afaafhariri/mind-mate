@@ -102,40 +102,45 @@ func (a *App) updateWrite(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Mindful check-in controls (Mood=2, Anxiety=3, Sleep=4, Emotion=5, Triggers=6)
 	switch a.writeFocus {
 	case 2:
-		if key == "left" || key == "h" || key == "-" {
+		switch key {
+		case "left", "h", "-":
 			a.draftMood = max(1, a.draftMood-1)
-		} else if key == "right" || key == "l" || key == "+" {
+		case "right", "l", "+":
 			a.draftMood = min(10, a.draftMood+1)
 		}
 	case 3:
-		if key == "left" || key == "h" || key == "-" {
+		switch key {
+		case "left", "h", "-":
 			a.draftAnxiety = max(1, a.draftAnxiety-1)
-		} else if key == "right" || key == "l" || key == "+" {
+		case "right", "l", "+":
 			a.draftAnxiety = min(10, a.draftAnxiety+1)
 		}
 	case 4:
-		if key == "left" || key == "h" || key == "-" {
+		switch key {
+		case "left", "h", "-":
 			a.draftSleep = max(1, a.draftSleep-1)
-		} else if key == "right" || key == "l" || key == "+" {
+		case "right", "l", "+":
 			a.draftSleep = min(10, a.draftSleep+1)
 		}
 	case 5:
 		idx := indexOfString(domain.DefaultEmotions, a.draftEmotion)
-		if key == "left" || key == "h" {
+		switch key {
+		case "left", "h":
 			idx = (idx - 1 + len(domain.DefaultEmotions)) % len(domain.DefaultEmotions)
 			a.draftEmotion = domain.DefaultEmotions[idx]
-		} else if key == "right" || key == "l" {
+		case "right", "l":
 			idx = (idx + 1) % len(domain.DefaultEmotions)
 			a.draftEmotion = domain.DefaultEmotions[idx]
 		}
 	case 6:
 		// Move cursor across triggers with left/right and toggle with space/enter.
 		n := len(domain.DefaultTriggers)
-		if key == "left" || key == "h" {
+		switch key {
+		case "left", "h":
 			a.triggerCursor = (a.triggerCursor - 1 + n) % n
-		} else if key == "right" || key == "l" {
+		case "right", "l":
 			a.triggerCursor = (a.triggerCursor + 1) % n
-		} else if key == " " || key == "enter" {
+		case " ", "enter":
 			trig := domain.DefaultTriggers[a.triggerCursor]
 			a.draftTriggers[trig] = !a.draftTriggers[trig]
 		}
@@ -156,13 +161,14 @@ func (a *App) updateWrite(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) syncWriteFocus() {
-	if a.writeFocus == 0 {
+	switch a.writeFocus {
+	case 0:
 		a.topicInput.Focus()
 		a.bodyInput.Blur()
-	} else if a.writeFocus == 1 {
+	case 1:
 		a.topicInput.Blur()
 		a.bodyInput.Focus()
-	} else {
+	default:
 		a.topicInput.Blur()
 		a.bodyInput.Blur()
 	}
@@ -216,38 +222,33 @@ func (a *App) saveDraftCmd() tea.Cmd {
 
 func (a *App) viewWrite(availHeight int) string {
 	p := a.styles.Palette
-	panelW := max(44, a.width-4)
+	// Outer wrapper uses Padding(0, 1) => usable outer width is a.width - 2.
+	// Bordered panels add +2 for left/right borders, so panelBoxW = usableW - 2.
+	usableW := max(36, a.width-2)
+	panelBoxW := max(34, usableW-2)
+	innerW := max(30, panelBoxW-2) // inside panel Padding(0, 1)
 
-	headingText := fmt.Sprintf("✎  %s · %s", timeGreeting(a.now), a.now.Format("Monday, Jan 2"))
+	headingText := fmt.Sprintf("✎ %s · %s", timeGreeting(a.now), a.now.Format("Mon, Jan 2"))
 	if a.editingID != 0 {
-		headingText = fmt.Sprintf("✎  Editing Journal #%d", a.editingID)
+		headingText = fmt.Sprintf("✎ Editing Journal #%d", a.editingID)
 	}
-	heading := a.styles.Title.Render(headingText)
+	heading := a.styles.Title.Render(truncate(headingText, max(16, usableW-14)))
 	wordCount := len(strings.Fields(a.bodyInput.Value()))
 	wcLabel := a.styles.Muted.Render(fmt.Sprintf("%d words", wordCount))
-	topLine := lipgloss.JoinHorizontal(lipgloss.Center, heading, strings.Repeat(" ", max(2, panelW-lipgloss.Width(heading)-lipgloss.Width(wcLabel)-4)), wcLabel)
+	topGap := max(1, usableW-lipgloss.Width(heading)-lipgloss.Width(wcLabel))
+	topLine := heading + strings.Repeat(" ", topGap) + wcLabel
 
-	// Topic box
+	// 1. Topic box
+	a.topicInput.Width = max(16, innerW-8)
 	topicStyle := a.styles.Panel
 	if a.writeFocus == 0 {
 		topicStyle = a.styles.PanelFocused
 	}
-	topicBox := topicStyle.Width(panelW).Render(
+	topicBox := topicStyle.Width(panelBoxW).Render(
 		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Secondary)).Render("Title: ") + a.topicInput.View(),
 	)
 
-	// Body editor box
-	bodyStyle := a.styles.Panel
-	if a.writeFocus == 1 {
-		bodyStyle = a.styles.PanelFocused
-	}
-	// Dynamically fit textarea height to available screen space.
-	editorH := max(5, availHeight-16)
-	a.bodyInput.SetHeight(editorH)
-	a.bodyInput.SetWidth(max(36, panelW-4))
-	bodyBox := bodyStyle.Width(panelW).Render(a.bodyInput.View())
-
-	// Mindful Check-In Card (replaces AI metric extraction!)
+	// 2. Mindful Check-In Card (responsive gauges + pill-wrapped Emotions & Triggers)
 	moodLbl := "Mood"
 	if a.writeFocus == 2 {
 		moodLbl = "▸Mood"
@@ -261,19 +262,22 @@ func (a *App) viewWrite(availHeight int) string {
 		slpLbl = "▸Sleep"
 	}
 
-	gauges := lipgloss.JoinHorizontal(
-		lipgloss.Left,
-		components.RenderGauge(moodLbl, a.draftMood, p.MoodColor(a.draftMood), lipgloss.Color(p.Muted)),
-		"   ",
-		components.RenderGauge(anxLbl, a.draftAnxiety, p.AnxietyColor(a.draftAnxiety), lipgloss.Color(p.Muted)),
-		"   ",
-		components.RenderGauge(slpLbl, a.draftSleep, p.MoodColor(a.draftSleep), lipgloss.Color(p.Muted)),
-	)
+	gMood := components.RenderGauge(moodLbl, a.draftMood, p.MoodColor(a.draftMood), lipgloss.Color(p.Muted))
+	gAnx := components.RenderGauge(anxLbl, a.draftAnxiety, p.AnxietyColor(a.draftAnxiety), lipgloss.Color(p.Muted))
+	gSlp := components.RenderGauge(slpLbl, a.draftSleep, p.MoodColor(a.draftSleep), lipgloss.Color(p.Muted))
 
-	// Emotions row
-	emoPrefix := "Emotion: "
+	var gauges string
+	if lipgloss.Width(gMood)+lipgloss.Width(gAnx)+lipgloss.Width(gSlp)+6 <= innerW {
+		gauges = gMood + "   " + gAnx + "   " + gSlp
+	} else if lipgloss.Width(gMood)+lipgloss.Width(gAnx)+3 <= innerW {
+		gauges = lipgloss.JoinVertical(lipgloss.Left, gMood+"   "+gAnx, gSlp)
+	} else {
+		gauges = lipgloss.JoinVertical(lipgloss.Left, gMood, gAnx, gSlp)
+	}
+
+	emoPrefix := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render("Emotion: ")
 	if a.writeFocus == 5 {
-		emoPrefix = "▸Emotion: "
+		emoPrefix = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Primary)).Render("▸Emotion: ")
 	}
 	var emoPills []string
 	for _, emo := range domain.DefaultEmotions {
@@ -283,12 +287,11 @@ func (a *App) viewWrite(availHeight int) string {
 		}
 		emoPills = append(emoPills, zone.Mark("emo_"+emo, st.Render(emo)))
 	}
-	emoRow := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(emoPrefix) + strings.Join(emoPills, " ")
+	emoRow := components.WrapPills(emoPrefix, emoPills, innerW)
 
-	// Triggers row
-	trigPrefix := "Triggers: "
+	trigPrefix := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render("Triggers: ")
 	if a.writeFocus == 6 {
-		trigPrefix = "▸Triggers: "
+		trigPrefix = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Primary)).Render("▸Triggers: ")
 	}
 	var trigPills []string
 	for i, trig := range domain.DefaultTriggers {
@@ -313,25 +316,32 @@ func (a *App) viewWrite(availHeight int) string {
 		}
 		trigPills = append(trigPills, zone.Mark("trig_"+trig, st.Render(label)))
 	}
-	trigRow := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(trigPrefix) + strings.Join(trigPills, " ")
+	trigRow := components.WrapPills(trigPrefix, trigPills, innerW)
 
 	checkInStyle := a.styles.Panel
 	if a.writeFocus >= 2 && a.writeFocus <= 6 {
 		checkInStyle = a.styles.PanelFocused
 	}
-	checkInBox := checkInStyle.Width(panelW).Render(lipgloss.JoinVertical(lipgloss.Left, gauges, emoRow, trigRow))
+	checkInBox := checkInStyle.Width(panelBoxW).Render(lipgloss.JoinVertical(lipgloss.Left, gauges, emoRow, trigRow))
 
-	// Voice Push-to-Talk bar + Save pill
+	// 3. Action bar (Voice + Save + Copy — stacks cleanly when narrow)
 	var elapsed time.Duration
 	recording := a.recorder != nil && a.recorder.IsRecording()
 	if recording {
 		elapsed = a.recorder.Elapsed()
 	}
-	voicePill := components.RenderVoiceBar("voice_write", recording, a.transcribing, elapsed, a.smoothBars, a.animPhase, a.styles)
+	voiceMaxW := usableW
+	if usableW >= 96 {
+		voiceMaxW = usableW - 44
+	}
+	voicePill := components.RenderVoiceBar("voice_write", recording, a.transcribing, elapsed, a.smoothBars, a.animPhase, a.styles, voiceMaxW)
 
-	saveLabel := " 💾 Save Entry (Alt+S / F5) "
+	saveLabel := " 💾 Save (Alt+S/F5) "
+	if usableW < 85 {
+		saveLabel = " 💾 Save "
+	}
 	if a.writeFocus == 7 {
-		saveLabel = " ▸ 💾 Save Entry (Enter) "
+		saveLabel = " ▸ 💾 Save (Enter) "
 	}
 	if a.savingJournal {
 		saveLabel = " ⟳ Saving... "
@@ -351,16 +361,38 @@ func (a *App) viewWrite(availHeight int) string {
 		Padding(0, 1).
 		Render(saveLabel))
 
+	copyLabel := "📋 Copy (Ctrl+Y)"
+	if usableW < 95 {
+		copyLabel = "📋 Copy"
+	}
 	copyBtn := zone.Mark("btn_copy", lipgloss.NewStyle().
 		Foreground(lipgloss.Color(p.Subtext)).
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color(p.Muted)).
 		Padding(0, 1).
-		Render("📋 Copy (Ctrl+Y)"))
+		Render(copyLabel))
 
-	actionRow := lipgloss.JoinHorizontal(lipgloss.Center, voicePill, "  ", saveBtn, "  ", copyBtn)
+	btnPair := lipgloss.JoinHorizontal(lipgloss.Center, saveBtn, " ", copyBtn)
+	var actionRow string
+	if lipgloss.Width(voicePill)+lipgloss.Width(btnPair)+2 <= usableW {
+		actionRow = lipgloss.JoinHorizontal(lipgloss.Center, voicePill, "  ", btnPair)
+	} else {
+		actionRow = lipgloss.JoinVertical(lipgloss.Left, voicePill, btnPair)
+	}
 
-	return lipgloss.NewStyle().Padding(0, 2).Render(
+	// 4. Body editor box — exact dynamic height computed from measured sibling boxes!
+	usedH := lipgloss.Height(topLine) + lipgloss.Height(topicBox) + lipgloss.Height(checkInBox) + lipgloss.Height(actionRow)
+	bodyInnerH := max(2, availHeight-usedH-2) // -2 for bodyBox top/bottom borders
+	a.bodyInput.SetHeight(bodyInnerH)
+	a.bodyInput.SetWidth(max(24, innerW-1))
+
+	bodyStyle := a.styles.Panel
+	if a.writeFocus == 1 {
+		bodyStyle = a.styles.PanelFocused
+	}
+	bodyBox := bodyStyle.Width(panelBoxW).Render(a.bodyInput.View())
+
+	return lipgloss.NewStyle().Padding(0, 1).Render(
 		lipgloss.JoinVertical(lipgloss.Left, topLine, topicBox, bodyBox, checkInBox, actionRow),
 	)
 }

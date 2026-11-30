@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/afaafhariri/mind-mate/internal/tui/components"
 	"github.com/afaafhariri/mind-mate/internal/tui/theme"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -137,7 +138,15 @@ func (a *App) saveSettings() tea.Cmd {
 
 func (a *App) viewSettings(availHeight int) string {
 	p := a.styles.Palette
-	boxW := min(78, max(50, a.width-8))
+	boxW := min(76, max(36, a.width-4))
+	innerW := max(28, boxW-6)
+
+	// Keep inputs sized cleanly inside the card.
+	inW := max(18, innerW-6)
+	a.setNameInput.Width = inW
+	a.setKeyInput.Width = inW
+	a.setChatInput.Width = inW
+	a.setEmbedInput.Width = inW
 
 	field := func(idx int, label, view string) string {
 		prefix := "  "
@@ -146,7 +155,7 @@ func (a *App) viewSettings(availHeight int) string {
 			prefix = "▸ "
 			lblStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Primary))
 		}
-		return lblStyle.Render(prefix+label) + "\n    " + view
+		return lblStyle.Render(truncate(prefix+label, innerW)) + "\n    " + view
 	}
 
 	keyStatus := a.styles.BadgeWarn.Render("○ Not configured (RAG & Voice disabled)")
@@ -162,6 +171,7 @@ func (a *App) viewSettings(availHeight int) string {
 		}
 		themeList = append(themeList, st.Render(t.Name))
 	}
+	themeRow := components.WrapPills("  ", themeList, innerW)
 
 	saveStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color(p.Subtext)).
@@ -191,29 +201,34 @@ func (a *App) viewSettings(availHeight int) string {
 		reindexLabel = fmt.Sprintf("▸ Re-index RAG (%d) ◂", a.store.IndexedChunkCount())
 	}
 
-	actionRow := "  " + saveStyle.Render(saveLabel) + "   " + reindexStyle.Render(reindexLabel)
+	actionRow := "  " + saveStyle.Render(saveLabel) + "  " + reindexStyle.Render(reindexLabel)
 
-	content := strings.Join([]string{
-		a.styles.Title.Render("✦ Mind Mate Settings"),
-		keyStatus,
-		"",
+	compact := availHeight < 24
+	var rows []string
+	rows = append(rows, a.styles.Title.Render("✦ Mind Mate Settings")+"  "+keyStatus)
+	if !compact {
+		rows = append(rows, "")
+	}
+	rows = append(rows,
 		field(0, "Your Name", a.setNameInput.View()),
-		"",
-		field(1, "Gemini API Key (or set GEMINI_API_KEY env var)", a.setKeyInput.View()),
-		"",
+		field(1, "Gemini API Key (or GEMINI_API_KEY env)", a.setKeyInput.View()),
 		field(2, "Gemini Chat & Voice Model", a.setChatInput.View()),
-		"",
 		field(3, "Gemini Embedding Model (RAG)", a.setEmbedInput.View()),
-		"",
-		a.styles.Subtitle.Render("Themes (Esc then [t] to cycle):"),
-		"  " + strings.Join(themeList, " "),
-		"",
-		a.styles.Muted.Render(fmt.Sprintf("SQLite Database: %s", a.cfg.DBPath)),
-		a.styles.Muted.Render(fmt.Sprintf("Config File:     %s (0600)", a.cfg.ConfigPath)),
-		"",
-		actionRow,
-	}, "\n")
+	)
+	if !compact {
+		rows = append(rows,
+			"",
+			a.styles.Subtitle.Render("Themes (Esc then [t] to cycle):"),
+			themeRow,
+			a.styles.Muted.Render(truncate("DB: "+a.cfg.DBPath, innerW)),
+			a.styles.Muted.Render(truncate("Cfg: "+a.cfg.ConfigPath, innerW)),
+			"",
+		)
+	} else {
+		rows = append(rows, themeRow)
+	}
+	rows = append(rows, actionRow)
 
-	card := a.styles.PanelFocused.Width(boxW).Padding(1, 3).Render(content)
+	card := a.styles.PanelFocused.Width(boxW).Padding(0, 2).Render(strings.Join(rows, "\n"))
 	return lipgloss.Place(a.width, availHeight, lipgloss.Center, lipgloss.Center, card)
 }

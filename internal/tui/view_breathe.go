@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/afaafhariri/mind-mate/internal/tui/components"
@@ -111,19 +110,19 @@ func (a *App) viewBreathe(availHeight int) string {
 		label = "Press Space to Begin"
 	}
 
-	orb := components.RenderBreathingOrb(a.orbRadius, label, secsLeft, p, a.animPhase)
+	cardW := min(76, max(36, a.width-6))
+	innerW := max(28, cardW-6)
 
 	title := p.GradientText("✦ "+pat.name, a.animPhase*0.2)
-	desc := a.styles.Muted.Render(pat.desc)
+	desc := lipgloss.NewStyle().Width(innerW).Align(lipgloss.Center).Foreground(lipgloss.Color(p.Muted)).Render(pat.desc)
 
 	status := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(
-		fmt.Sprintf("Completed cycles: %d   ·   [Space] %s   ·   [m] Switch Pattern",
+		truncate(fmt.Sprintf("Cycles: %d · [Space] %s · [m] Switch Pattern",
 			a.breatheCycles,
 			ternary(a.breatheRunning, "Pause", "Start"),
-		),
+		), innerW),
 	)
 
-	// Step progress indicator pills
 	var stepPills []string
 	for i, s := range pat.steps {
 		st := a.styles.Tag
@@ -132,17 +131,19 @@ func (a *App) viewBreathe(availHeight int) string {
 		}
 		stepPills = append(stepPills, st.Render(fmt.Sprintf("%s (%ds)", s.label, int(s.duration.Seconds()))))
 	}
+	stepsRow := components.WrapPills("", stepPills, innerW)
 
-	card := a.styles.PanelFocused.Padding(1, 4).Render(
+	chromeH := lipgloss.Height(title) + lipgloss.Height(desc) + lipgloss.Height(stepsRow) + lipgloss.Height(status) + 6
+	orbMaxH := max(8, availHeight-chromeH)
+	orb := components.RenderBreathingOrb(a.orbRadius, label, secsLeft, p, a.animPhase, innerW, orbMaxH)
+
+	card := a.styles.PanelFocused.Width(cardW).Padding(0, 2).Render(
 		lipgloss.JoinVertical(
 			lipgloss.Center,
 			title,
 			desc,
-			"",
 			orb,
-			"",
-			strings.Join(stepPills, "  "),
-			"",
+			stepsRow,
 			status,
 		),
 	)

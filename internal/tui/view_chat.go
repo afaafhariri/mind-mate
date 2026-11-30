@@ -173,32 +173,39 @@ func (a *App) refreshChatViewport() {
 
 func (a *App) viewChat(availHeight int) string {
 	p := a.styles.Palette
-	panelW := max(48, a.width-4)
-
-	a.chatVP.Width = panelW - 2
-	a.chatVP.Height = max(6, availHeight-9)
-
-	chatBox := a.styles.Panel.Width(panelW).Height(a.chatVP.Height + 2).Render(a.chatVP.View())
+	usableW := max(36, a.width-2)
+	panelBoxW := max(34, usableW-2)
+	innerW := max(30, panelBoxW-2)
 
 	// Input box
 	inStyle := a.styles.Panel
 	if a.chatInput.Focused() {
 		inStyle = a.styles.PanelFocused
 	}
-	a.chatInput.Width = max(24, panelW-10)
-	inputBox := inStyle.Width(panelW).Render(
+	a.chatInput.Width = max(16, innerW-8)
+	inputBox := inStyle.Width(panelBoxW).Render(
 		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Secondary)).Render("Ask ▸ ") + a.chatInput.View(),
 	)
 
-	// Press-and-Hold Voice Typing pill for speaking questions!
+	// Voice bar sized to usableW
 	var elapsed time.Duration
 	recording := a.recorder != nil && a.recorder.IsRecording()
 	if recording {
 		elapsed = a.recorder.Elapsed()
 	}
-	voiceBar := components.RenderVoiceBar("voice_chat", recording, a.transcribing, elapsed, a.smoothBars, a.animPhase, a.styles)
+	voiceBar := components.RenderVoiceBar("voice_chat", recording, a.transcribing, elapsed, a.smoothBars, a.animPhase, a.styles, usableW)
 
-	return lipgloss.NewStyle().Padding(0, 2).Render(
+	usedH := lipgloss.Height(inputBox) + lipgloss.Height(voiceBar)
+	vpH := max(4, availHeight-usedH-2) // -2 for chatBox borders
+	if a.chatVP.Width != innerW {
+		a.chatVP.Width = innerW
+		a.refreshChatViewport()
+	}
+	a.chatVP.Height = vpH
+
+	chatBox := a.styles.Panel.Width(panelBoxW).Height(vpH).MaxHeight(vpH + 2).Render(a.chatVP.View())
+
+	return lipgloss.NewStyle().Padding(0, 1).Render(
 		lipgloss.JoinVertical(lipgloss.Left, chatBox, inputBox, voiceBar),
 	)
 }

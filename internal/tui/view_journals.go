@@ -119,19 +119,22 @@ func (a *App) refreshReaderContent() {
 	p := a.styles.Palette
 
 	dateStr := j.CreatedAt.Local().Format("Monday, January 2, 2006 · 3:04 PM")
+	gMood := components.RenderGauge("Mood", j.MoodScore, p.MoodColor(j.MoodScore), lipgloss.Color(p.Muted))
+	gAnx := components.RenderGauge("Anxiety", j.AnxietyLevel, p.AnxietyColor(j.AnxietyLevel), lipgloss.Color(p.Muted))
+	gSlp := components.RenderGauge("Sleep", j.SleepQuality, p.MoodColor(j.SleepQuality), lipgloss.Color(p.Muted))
+	var gauges string
+	if lipgloss.Width(gMood)+lipgloss.Width(gAnx)+lipgloss.Width(gSlp)+4 <= a.readerVP.Width {
+		gauges = gMood + "  " + gAnx + "  " + gSlp
+	} else {
+		gauges = lipgloss.JoinVertical(lipgloss.Left, gMood, gAnx, gSlp)
+	}
+
 	header := lipgloss.JoinVertical(
 		lipgloss.Left,
 		a.styles.Title.Render(j.Topic),
 		a.styles.Muted.Render(dateStr),
 		"",
-		lipgloss.JoinHorizontal(
-			lipgloss.Left,
-			components.RenderGauge("Mood", j.MoodScore, p.MoodColor(j.MoodScore), lipgloss.Color(p.Muted)),
-			"  ",
-			components.RenderGauge("Anxiety", j.AnxietyLevel, p.AnxietyColor(j.AnxietyLevel), lipgloss.Color(p.Muted)),
-			"  ",
-			components.RenderGauge("Sleep", j.SleepQuality, p.MoodColor(j.SleepQuality), lipgloss.Color(p.Muted)),
-		),
+		gauges,
 	)
 
 	var tags []string
@@ -143,7 +146,7 @@ func (a *App) refreshReaderContent() {
 	}
 	tagLine := ""
 	if len(tags) > 0 {
-		tagLine = "\n" + strings.Join(tags, " ")
+		tagLine = "\n" + components.WrapPills("", tags, max(24, a.readerVP.Width-2))
 	}
 
 	divider := a.styles.Muted.Render(strings.Repeat("─", max(20, a.readerVP.Width-2)))
@@ -164,68 +167,103 @@ func (a *App) refreshReaderContent() {
 
 func (a *App) viewJournals(availHeight int) string {
 	p := a.styles.Palette
-	leftW := min(38, max(28, a.width/3))
-	rightW := max(36, a.width-leftW-7)
-	paneH := max(10, availHeight-2)
+	usableW := max(36, a.width-2) // outer Padding(0, 1)
+	stacked := usableW < 84
 
-	// Left Pane: Search + Sort + Scrollable Journal Cards
-	searchPrefix := a.styles.Subtitle.Render("/ ")
-	searchBox := a.styles.Panel.Width(leftW - 4).Render(searchPrefix + a.searchInput.View())
-	sortInfo := a.styles.Muted.Render(fmt.Sprintf(" %d entries · sort: %s", len(a.journals), a.sortOrder))
+	renderListPane := func(boxW, boxH int) string {
+		innerW := max(20, boxW-2)
+		a.searchInput.Width = max(12, innerW-6)
+		searchPrefix := a.styles.Subtitle.Render("/ ")
+		searchBox := a.styles.Panel.Width(max(16, innerW-2)).Render(searchPrefix + a.searchInput.View())
+		sortInfo := a.styles.Muted.Render(truncate(fmt.Sprintf(" %d entries · sort: %s", len(a.journals), a.sortOrder), innerW))
 
-	maxVisible := max(1, (paneH-6)/4)
-	startIdx := 0
-	if a.selectedIdx >= maxVisible {
-		startIdx = a.selectedIdx - maxVisible + 1
-	}
-	endIdx := min(len(a.journals), startIdx+maxVisible)
-
-	var cards []string
-	if len(a.journals) == 0 {
-		cards = append(cards, a.styles.Muted.Render("\n  No matching journals yet.\n  Press [n] to write today's entry."))
-	} else {
-		for i := startIdx; i < endIdx; i++ {
-			j := a.journals[i]
-			title := truncate(j.Topic, leftW-10)
-			date := j.CreatedAt.Local().Format("Jan 02")
-			moodDot := lipgloss.NewStyle().Foreground(p.MoodColor(j.MoodScore)).Bold(true).
-				Render(fmt.Sprintf("● %d/10", j.MoodScore))
-			emo := ""
-			if j.PrimaryEmotion != "" {
-				emo = " · " + j.PrimaryEmotion
-			}
-			line1 := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Text)).Render(title)
-			line2 := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(date+"  ") + moodDot + a.styles.Muted.Render(truncate(emo, leftW-20))
-
-			st := a.styles.Card
-			if i == a.selectedIdx {
-				st = a.styles.CardSelected
-			}
-			card := zone.Mark(fmt.Sprintf("journal_%d", i), st.Width(leftW-4).Render(line1+"\n"+line2))
-			cards = append(cards, card)
+		cardH := 4
+		if stacked {
+			cardH = 2 // compact 1-line rows in stacked mode
 		}
+		maxVisible := max(1, (boxH-5)/cardH)
+		startIdx := 0
+		if a.selectedIdx >= maxVisible {
+			startIdx = a.selectedIdx - maxVisible + 1
+		}
+		endIdx := min(len(a.journals), startIdx+maxVisible)
+
+		var cards []string
+		if len(a.journals) == 0 {
+			cards = append(cards, a.styles.Muted.Render("  No matching journals yet. Press [n] to write."))
+		} else {
+			for i := startIdx; i < endIdx; i++ {
+				j := a.journals[i]
+				date := j.CreatedAt.Local().Format("Jan 02")
+				moodDot := lipgloss.NewStyle().Foreground(p.MoodColor(j.MoodScore)).Bold(true).
+					Render(fmt.Sprintf("● %d/10", j.MoodScore))
+
+				if stacked {
+					prefix := "  "
+					if i == a.selectedIdx {
+						prefix = "▸ "
+					}
+					title := truncate(j.Topic, max(10, innerW-18))
+					row := fmt.Sprintf("%s%s  %s  %s", prefix, date, title, moodDot)
+					st := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Text)).Width(innerW)
+					if i == a.selectedIdx {
+						st = st.Bold(true).Background(lipgloss.Color(p.SurfaceHi)).Foreground(lipgloss.Color(p.Secondary))
+					}
+					cards = append(cards, zone.Mark(fmt.Sprintf("journal_%d", i), st.Render(row)))
+				} else {
+					title := truncate(j.Topic, max(10, innerW-6))
+					emo := ""
+					if j.PrimaryEmotion != "" {
+						emo = " · " + j.PrimaryEmotion
+					}
+					line1 := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Text)).Render(title)
+					line2 := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(date+"  ") + moodDot + a.styles.Muted.Render(truncate(emo, max(6, innerW-18)))
+					st := a.styles.Card
+					if i == a.selectedIdx {
+						st = a.styles.CardSelected
+					}
+					cards = append(cards, zone.Mark(fmt.Sprintf("journal_%d", i), st.Width(max(16, innerW-2)).Render(line1+"\n"+line2)))
+				}
+			}
+		}
+
+		leftContent := lipgloss.JoinVertical(lipgloss.Left, searchBox, sortInfo, strings.Join(cards, "\n"))
+		return a.styles.Panel.Width(boxW).Height(boxH).MaxHeight(boxH + 2).Render(leftContent)
 	}
 
-	leftContent := lipgloss.JoinVertical(lipgloss.Left, searchBox, sortInfo, strings.Join(cards, "\n"))
-	leftPane := a.styles.Panel.Width(leftW).Height(paneH).Render(leftContent)
-
-	// Right Pane: Markdown Journal Reader + Delete Confirm banner if active
-	a.readerVP.Width = rightW - 4
-	a.readerVP.Height = paneH - 3
-	rightInner := a.readerVP.View()
-	if a.confirmDeleteID != 0 {
-		banner := lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color(p.Bg)).
-			Background(lipgloss.Color(p.Danger)).
-			Padding(0, 2).
-			Render("Delete this journal permanently?  [y] Yes   [n] Cancel")
-		rightInner = banner + "\n\n" + rightInner
+	renderReaderPane := func(boxW, boxH int) string {
+		a.readerVP.Width = max(20, boxW-2)
+		a.readerVP.Height = max(4, boxH)
+		rightInner := a.readerVP.View()
+		if a.confirmDeleteID != 0 {
+			banner := lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color(p.Bg)).
+				Background(lipgloss.Color(p.Danger)).
+				Padding(0, 1).
+				Render("Delete journal? [y] Yes  [n] Cancel")
+			a.readerVP.Height = max(3, boxH-2)
+			rightInner = banner + "\n\n" + a.readerVP.View()
+		}
+		return a.styles.PanelFocused.Width(boxW).Height(boxH).MaxHeight(boxH + 2).Render(rightInner)
 	}
-	rightPane := a.styles.PanelFocused.Width(rightW).Height(paneH).Render(rightInner)
+
+	if stacked {
+		boxW := max(32, usableW-2)
+		topH := max(5, availHeight/3-2)
+		botH := max(5, availHeight-topH-4)
+		return lipgloss.NewStyle().Padding(0, 1).Render(
+			lipgloss.JoinVertical(lipgloss.Left, renderListPane(boxW, topH), renderReaderPane(boxW, botH)),
+		)
+	}
+
+	// Split pane: left (box+2 border) + " " (1) + right (box+2 border) = usableW
+	leftBoxW := min(36, max(24, usableW/3-2))
+	rightBoxW := max(28, usableW-leftBoxW-5)
+	paneH := max(6, availHeight-2)
 
 	return lipgloss.NewStyle().Padding(0, 1).Render(
-		lipgloss.JoinHorizontal(lipgloss.Top, leftPane, " ", rightPane),
+		lipgloss.JoinHorizontal(lipgloss.Top, renderListPane(leftBoxW, paneH), " ", renderReaderPane(rightBoxW, paneH)),
 	)
 }
 

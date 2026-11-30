@@ -15,6 +15,45 @@ import (
 
 var waveGlyphs = []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
 
+// WrapPills lays out styled pills across multiple lines without splitting inside a pill.
+func WrapPills(prefix string, pills []string, maxWidth int) string {
+	if maxWidth < 20 {
+		maxWidth = 20
+	}
+	prefixW := lipgloss.Width(prefix)
+	indent := strings.Repeat(" ", min(prefixW, 12))
+
+	var lines []string
+	cur := prefix
+	curW := prefixW
+	hasItemOnLine := false
+
+	for _, pill := range pills {
+		pw := lipgloss.Width(pill)
+		sep := ""
+		sepW := 0
+		if hasItemOnLine {
+			sep = " "
+			sepW = 1
+		}
+
+		if hasItemOnLine && curW+sepW+pw > maxWidth {
+			lines = append(lines, cur)
+			cur = indent + pill
+			curW = lipgloss.Width(indent) + pw
+			hasItemOnLine = true
+		} else {
+			cur += sep + pill
+			curW += sepW + pw
+			hasItemOnLine = true
+		}
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // RenderGauge draws a colorful 10-step dot gauge (e.g. ●●●●●●●●○○ 8/10).
 func RenderGauge(label string, val int, col lipgloss.Color, muted lipgloss.Color) string {
 	filled := val
@@ -34,11 +73,15 @@ func RenderGauge(label string, val int, col lipgloss.Color, muted lipgloss.Color
 	return fmt.Sprintf("%s %s%s %s", lbl, on, off, lipgloss.NewStyle().Foreground(col).Bold(true).Render(valStr))
 }
 
-// RenderWaveform renders an animated multi-color audio equalizer bar.
-func RenderWaveform(bars [voice.WaveBarCount]float64, p theme.Palette, phase float64) string {
+// RenderWaveform renders an animated multi-color audio equalizer bar sized to barCount.
+func RenderWaveform(bars [voice.WaveBarCount]float64, p theme.Palette, phase float64, barCount int) string {
+	if barCount <= 0 || barCount > voice.WaveBarCount {
+		barCount = voice.WaveBarCount
+	}
+	start := voice.WaveBarCount - barCount
 	var sb strings.Builder
-	for i, lvl := range bars {
-		// Subtle idle shimmer floor so the equalizer feels alive even during quiet breaths.
+	for i := 0; i < barCount; i++ {
+		lvl := bars[start+i]
 		v := math.Max(lvl, 0.08+0.05*math.Sin(phase*6+float64(i)*0.45))
 		idx := int(math.Round(v * float64(len(waveGlyphs)-1)))
 		if idx < 0 {
@@ -47,14 +90,14 @@ func RenderWaveform(bars [voice.WaveBarCount]float64, p theme.Palette, phase flo
 		if idx >= len(waveGlyphs) {
 			idx = len(waveGlyphs) - 1
 		}
-		t := float64(i) / float64(voice.WaveBarCount-1)
+		t := float64(i) / float64(max(1, barCount-1))
 		col := p.GradientColor(t)
 		sb.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color(col)).Render(string(waveGlyphs[idx])))
 	}
 	return sb.String()
 }
 
-// RenderVoiceBar draws the clickable Press-and-Hold voice pill with live waveform or transcribing shimmer.
+// RenderVoiceBar draws the voice control pill responsively within maxWidth.
 func RenderVoiceBar(
 	zoneID string,
 	recording bool,
@@ -63,12 +106,14 @@ func RenderVoiceBar(
 	bars [voice.WaveBarCount]float64,
 	phase float64,
 	styles theme.Styles,
+	maxWidth int,
 ) string {
 	p := styles.Palette
+	compact := maxWidth > 0 && maxWidth < 60
 
 	if transcribing {
 		dots := strings.Repeat("·", (int(phase*8)%3)+1)
-		txt := fmt.Sprintf("✨ Transcribing voice%s", dots)
+		txt := fmt.Sprintf("✨ Transcribing%s", dots)
 		return zone.Mark(zoneID, styles.VoiceBusy.Render(txt))
 	}
 
@@ -78,26 +123,37 @@ func RenderVoiceBar(
 			dot = "◉"
 		}
 		recDot := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Danger)).Bold(true).Render(dot)
-		wave := RenderWaveform(bars, p, phase)
+		barCount := voice.WaveBarCount
+		if compact {
+			barCount = 12
+		}
+		wave := RenderWaveform(bars, p, phase, barCount)
 		timer := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Tertiary)).Bold(true).
 			Render(fmt.Sprintf("%02d:%02d", int(elapsed.Minutes()), int(elapsed.Seconds())%60))
-		hint := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render("release to insert")
-		content := fmt.Sprintf("%s REC %s  %s  %s", recDot, timer, wave, hint)
+		content := fmt.Sprintf("%s REC %s  %s", recDot, timer, wave)
+		if !compact {
+			hint := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render("release to insert")
+			content += "  " + hint
+		}
 		return zone.Mark(zoneID, styles.VoiceActive.Render(content))
 	}
 
 	mic := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Secondary)).Bold(true).Render("🎙")
-	label := fmt.Sprintf("%s  Hold to Speak  %s",
+	hint := "[Hold Mouse · Hold F2 · Ctrl+R]"
+	if compact {
+		hint = "[Ctrl+R]"
+	}
+	label := fmt.Sprintf("%s Hold to Speak %s",
 		mic,
-		lipgloss.NewStyle().Foreground(lipgloss.Color(p.Muted)).Render("[Hold Mouse · Hold F2 · Ctrl+R toggle]"),
+		lipgloss.NewStyle().Foreground(lipgloss.Color(p.Muted)).Render(hint),
 	)
 	return zone.Mark(zoneID, styles.VoiceIdle.Render(label))
 }
 
 // RenderTrendChart draws a crisp, colorful terminal chart for a 0..10 metric series.
 func RenderTrendChart(title string, points []domain.TrendPoint, extract func(domain.TrendPoint) float64, lineColor string, width, height int, p theme.Palette) string {
-	if width < 24 {
-		width = 24
+	if width < 22 {
+		width = 22
 	}
 	if height < 5 {
 		height = 5
@@ -109,7 +165,7 @@ func RenderTrendChart(title string, points []domain.TrendPoint, extract func(dom
 		return header + "\n" + empty
 	}
 
-	plotW := width - 7
+	plotW := width - 6
 	if plotW < 10 {
 		plotW = 10
 	}
@@ -150,7 +206,6 @@ func RenderTrendChart(title string, points []domain.TrendPoint, extract func(dom
 			row = height - 1
 		}
 		grid[row][c] = '●'
-		// Fill subtle vertical column glow underneath.
 		for rr := row + 1; rr < height; rr++ {
 			grid[rr][c] = '│'
 		}
@@ -184,7 +239,6 @@ func RenderTrendChart(title string, points []domain.TrendPoint, extract func(dom
 		lines = append(lines, rowStr.String())
 	}
 
-	// X-axis baseline & start/end date labels.
 	lines = append(lines, axisStyle.Render("   └"+strings.Repeat("─", plotW)))
 	firstDate := points[0].Date
 	lastDate := points[len(points)-1].Date
@@ -202,19 +256,24 @@ func RenderTrendChart(title string, points []domain.TrendPoint, extract func(dom
 	return strings.Join(lines, "\n")
 }
 
-// RenderHeatmap renders a 12-week journaling & mood activity heatmap.
-func RenderHeatmap(dailyActivity map[string]int, dailyMood map[string]float64, p theme.Palette) string {
-	const weeks = 14
+// RenderHeatmap renders a responsive journaling & mood activity heatmap sized to maxWidth.
+func RenderHeatmap(dailyActivity map[string]int, dailyMood map[string]float64, p theme.Palette, maxWidth int) string {
+	weeks := 14
+	if maxWidth > 0 {
+		fit := (maxWidth - 6) / 2
+		if fit < weeks {
+			weeks = max(6, fit)
+		}
+	}
 	now := time.Now()
-	// Align end to today's week (Sunday..Saturday rows 0..6)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	start := today.AddDate(0, 0, -(weeks*7 - 1))
-	// Snap start back to Sunday
 	start = start.AddDate(0, 0, -int(start.Weekday()))
 
 	dayNames := []string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
 	mutedStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Muted))
-	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Primary)).Render("✦ 14-Week Journaling & Mood Rhythm")
+	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Primary)).
+		Render(fmt.Sprintf("✦ %d-Week Mood Rhythm", weeks))
 
 	var rows []string
 	rows = append(rows, title)
@@ -254,28 +313,27 @@ func RenderHeatmap(dailyActivity map[string]int, dailyMood map[string]float64, p
 		rows = append(rows, sb.String())
 	}
 
-	legend := mutedStyle.Render("    Less ") +
+	legend := mutedStyle.Render("    Low ") +
 		lipgloss.NewStyle().Foreground(lipgloss.Color(p.SurfaceHi)).Render("▪ ") +
 		lipgloss.NewStyle().Foreground(lipgloss.Color(p.Danger)).Render("■ ") +
 		lipgloss.NewStyle().Foreground(lipgloss.Color(p.Warning)).Render("■ ") +
 		lipgloss.NewStyle().Foreground(lipgloss.Color(p.Secondary)).Render("■ ") +
 		lipgloss.NewStyle().Foreground(lipgloss.Color(p.Success)).Render("█ ") +
-		mutedStyle.Render("Higher Mood")
+		mutedStyle.Render("High")
 	rows = append(rows, legend)
 
 	return strings.Join(rows, "\n")
 }
 
-// RenderBreathingOrb renders a spring-animated concentric mandala for guided breathing exercises.
-func RenderBreathingOrb(radius float64, phaseLabel string, secondsLeft int, p theme.Palette, animPhase float64) string {
-	// radius is normalized in [0.22 .. 1.0]
-	const gridW = 46
-	const gridH = 19
+// RenderBreathingOrb renders a spring-animated concentric mandala scaled to fit maxW×maxH.
+func RenderBreathingOrb(radius float64, phaseLabel string, secondsLeft int, p theme.Palette, animPhase float64, maxW, maxH int) string {
+	gridH := min(17, max(7, maxH-3))
+	gridW := min(44, max(20, min(maxW-4, gridH*2+6)))
 	cx := float64(gridW-1) / 2.0
 	cy := float64(gridH-1) / 2.0
 
-	maxR := 8.5
-	rOuter := math.Max(1.8, radius*maxR)
+	maxR := math.Min(float64(gridH-1)/2.0, (float64(gridW-1)/2.0)*0.48)
+	rOuter := math.Max(1.3, radius*maxR)
 	rMid := rOuter * 0.68
 	rCore := rOuter * 0.35
 
@@ -283,7 +341,6 @@ func RenderBreathingOrb(radius float64, phaseLabel string, secondsLeft int, p th
 	for y := 0; y < gridH; y++ {
 		var sb strings.Builder
 		for x := 0; x < gridW; x++ {
-			// Terminal characters are ~2x taller than wide, so scale dx by 0.48.
 			dx := (float64(x) - cx) * 0.48
 			dy := float64(y) - cy
 			dist := math.Sqrt(dx*dx + dy*dy)

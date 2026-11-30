@@ -731,9 +731,10 @@ func (a *App) switchTab(t Tab) tea.Cmd {
 
 	switch t {
 	case TabWrite:
-		if a.writeFocus == 0 {
+		switch a.writeFocus {
+		case 0:
 			a.topicInput.Focus()
-		} else if a.writeFocus == 1 {
+		case 1:
 			a.bodyInput.Focus()
 		}
 	case TabJournals:
@@ -913,6 +914,8 @@ func (a *App) View() string {
 	placedBody := lipgloss.NewStyle().
 		Width(a.width).
 		Height(bodyHeight).
+		MaxWidth(a.width).
+		MaxHeight(bodyHeight).
 		Render(body)
 
 	screen := lipgloss.JoinVertical(lipgloss.Left, header, placedBody, footer)
@@ -921,21 +924,26 @@ func (a *App) View() string {
 
 func (a *App) renderSplash() string {
 	p := a.styles.Palette
-	logo := []string{
-		"  __  __ _           _   __  __       _       ",
-		" |  \\/  (_)_ __   __| | |  \\/  | __ _| |_ ___ ",
-		" | |\\/| | | '_ \\ / _` | | |\\/| |/ _` | __/ _ \\",
-		" | |  | | | | | | (_| | | |  | | (_| | ||  __/",
-		" |_|  |_|_|_| |_|\\__,_| |_|  |_|\\__,_|\\__\\___|",
-	}
-
-	var colored []string
-	for i, line := range logo {
-		colored = append(colored, p.GradientText(line, a.animPhase+float64(i)*0.08))
+	var titleBlock string
+	if a.width >= 54 {
+		logo := []string{
+			"  __  __ _           _   __  __       _       ",
+			" |  \\/  (_)_ __   __| | |  \\/  | __ _| |_ ___ ",
+			" | |\\/| | | '_ \\ / _` | | |\\/| |/ _` | __/ _ \\",
+			" | |  | | | | | | (_| | | |  | | (_| | ||  __/",
+			" |_|  |_|_|_| |_|\\__,_| |_|  |_|\\__,_|\\__\\___|",
+		}
+		var colored []string
+		for i, line := range logo {
+			colored = append(colored, p.GradientText(line, a.animPhase+float64(i)*0.08))
+		}
+		titleBlock = strings.Join(colored, "\n")
+	} else {
+		titleBlock = p.GradientText("✦  M I N D   M A T E  ✦", a.animPhase)
 	}
 
 	greeting := fmt.Sprintf("✦ %s, %s ✦", timeGreeting(a.now), a.cfg.UserName)
-	sub := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render("Your private terminal sanctuary for daily reflection")
+	sub := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(truncate("Your private terminal sanctuary for daily reflection", max(20, a.width-4)))
 	greetStyled := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Secondary)).Render(greeting)
 
 	// Animated wave dots
@@ -953,7 +961,7 @@ func (a *App) renderSplash() string {
 
 	block := lipgloss.JoinVertical(
 		lipgloss.Center,
-		strings.Join(colored, "\n"),
+		titleBlock,
 		"",
 		greetStyled,
 		sub,
@@ -966,41 +974,88 @@ func (a *App) renderSplash() string {
 
 func (a *App) renderHeader() string {
 	p := a.styles.Palette
-	brand := p.GradientText("✦ Mind Mate", a.animPhase*0.25)
+	innerW := max(20, a.width-2) // accounts for Header Padding(0, 1)
+
+	shortTabNames := []string{"Write", "Log", "Stats", "RAG", "Calm", "Cfg"}
+	tinyTabNames := []string{"W", "J", "D", "R", "B", "S"}
+
+	var brand string
+	var labels []string
+	showStreak := false
+	showClock := true
+	showTheme := true
+
+	switch {
+	case innerW >= 106:
+		brand = p.GradientText("✦ Mind Mate", a.animPhase*0.25)
+		labels = make([]string, len(tabNames))
+		for i, name := range tabNames {
+			labels[i] = fmt.Sprintf("[%d] %s", i+1, name)
+		}
+		showStreak = true
+	case innerW >= 74:
+		brand = p.GradientText("✦ MM", a.animPhase*0.25)
+		labels = make([]string, len(shortTabNames))
+		for i, name := range shortTabNames {
+			labels[i] = fmt.Sprintf("%d:%s", i+1, name)
+		}
+	default:
+		brand = p.GradientText("✦", a.animPhase*0.25)
+		labels = make([]string, len(tinyTabNames))
+		for i, name := range tinyTabNames {
+			labels[i] = fmt.Sprintf("%d:%s", i+1, name)
+		}
+		showTheme = false
+	}
 
 	var tabs []string
-	for i, name := range tabNames {
-		label := fmt.Sprintf("[%d] %s", i+1, name)
+	for i, label := range labels {
 		var rendered string
 		if Tab(i) == a.activeTab {
 			rendered = a.styles.TabActive.Render(label)
+		} else if innerW < 74 {
+			rendered = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(label)
 		} else {
 			rendered = a.styles.TabInactive.Render(label)
 		}
 		tabs = append(tabs, zone.Mark(fmt.Sprintf("tab_%d", i), rendered))
 	}
 
-	streak := ""
-	if a.analytics != nil && a.analytics.CurrentStreak > 0 {
-		streak = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Tertiary)).Bold(true).
-			Render(fmt.Sprintf("🔥%dd  ", a.analytics.CurrentStreak))
+	var rightParts []string
+	if showStreak && a.analytics != nil && a.analytics.CurrentStreak > 0 {
+		rightParts = append(rightParts, lipgloss.NewStyle().Foreground(lipgloss.Color(p.Tertiary)).Bold(true).
+			Render(fmt.Sprintf("🔥%dd", a.analytics.CurrentStreak)))
 	}
-	clock := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(a.now.Format("15:04"))
-	themeBtn := zone.Mark("theme_toggle", lipgloss.NewStyle().Foreground(lipgloss.Color(p.Primary)).Render(" 🎨"))
-
-	left := brand + "  " + strings.Join(tabs, " ")
-	right := streak + clock + themeBtn
-
-	gap := a.width - lipgloss.Width(left) - lipgloss.Width(right) - 2
-	if gap < 1 {
-		gap = 1
+	if showClock {
+		rightParts = append(rightParts, lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(a.now.Format("15:04")))
+	}
+	if showTheme {
+		rightParts = append(rightParts, zone.Mark("theme_toggle", lipgloss.NewStyle().Foreground(lipgloss.Color(p.Primary)).Render("🎨")))
 	}
 
-	return a.styles.Header.Width(a.width).Render(left + strings.Repeat(" ", gap) + right)
+	tabSep := " "
+	if innerW < 88 {
+		tabSep = ""
+	}
+	left := brand + " " + strings.Join(tabs, tabSep)
+	right := strings.Join(rightParts, " ")
+
+	gap := innerW - lipgloss.Width(left) - lipgloss.Width(right)
+	line := ""
+	if gap >= 1 {
+		line = left + strings.Repeat(" ", gap) + right
+	} else if lipgloss.Width(left) <= innerW {
+		line = left
+	} else {
+		line = lipgloss.NewStyle().MaxWidth(innerW).Render(left)
+	}
+
+	return a.styles.Header.Width(a.width).MaxWidth(a.width).MaxHeight(2).Render(line)
 }
 
 func (a *App) renderFooter() string {
 	p := a.styles.Palette
+	innerW := max(20, a.width-2) // accounts for Footer Padding(0, 1)
 
 	var hints string
 	switch a.activeTab {
@@ -1025,29 +1080,33 @@ func (a *App) renderFooter() string {
 		if a.toastErr {
 			st = st.Background(lipgloss.Color(p.Danger))
 		}
-		statusParts = append(statusParts, st.Render(a.toastText))
+		statusParts = append(statusParts, st.Render(truncate(a.toastText, max(16, innerW/2))))
 	} else {
 		if a.ragIndexing {
-			statusParts = append(statusParts, a.styles.BadgeWarn.Render("⟳ Indexing RAG"))
+			statusParts = append(statusParts, a.styles.BadgeWarn.Render("⟳ Indexing"))
 		} else if a.ragSvc != nil && a.ragSvc.IsReady() {
 			chunks := a.store.IndexedChunkCount()
-			statusParts = append(statusParts, a.styles.BadgeOK.Render(fmt.Sprintf("● RAG Ready (%d)", chunks)))
+			statusParts = append(statusParts, a.styles.BadgeOK.Render(fmt.Sprintf("● RAG (%d)", chunks)))
 		} else {
-			statusParts = append(statusParts, a.styles.BadgeWarn.Render("○ Set API Key [6]"))
+			statusParts = append(statusParts, a.styles.BadgeWarn.Render("○ API Key [6]"))
 		}
 	}
 
-	right := strings.Join(statusParts, "  ")
-	maxHintsW := a.width - lipgloss.Width(right) - 4
-	if maxHintsW > 10 && len(hints) > maxHintsW {
-		hints = hints[:maxHintsW-1] + "…"
+	right := strings.Join(statusParts, " ")
+	rightW := lipgloss.Width(right)
+	maxHintsW := innerW - rightW - 2
+	if maxHintsW <= 0 {
+		return a.styles.Footer.Width(a.width).MaxWidth(a.width).MaxHeight(1).Render(
+			lipgloss.NewStyle().MaxWidth(innerW).Render(right),
+		)
 	}
-	gap := a.width - lipgloss.Width(hints) - lipgloss.Width(right) - 2
+	hints = truncate(hints, maxHintsW)
+	gap := innerW - lipgloss.Width(hints) - rightW
 	if gap < 1 {
 		gap = 1
 	}
 
-	return a.styles.Footer.Width(a.width).Render(hints + strings.Repeat(" ", gap) + right)
+	return a.styles.Footer.Width(a.width).MaxWidth(a.width).MaxHeight(1).Render(hints + strings.Repeat(" ", gap) + right)
 }
 
 func (a *App) renderHelpOverlay() string {
