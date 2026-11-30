@@ -8,7 +8,6 @@ import (
 	"github.com/afaafhariri/mind-mate/internal/tui/components"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	zone "github.com/lrstanley/bubblezone"
 )
 
 var periodOptions = []struct {
@@ -241,7 +240,7 @@ func (a *App) viewDashboard(availHeight int) string {
 		if opt.days == a.dashboardPeriod {
 			st = a.styles.TagActive
 		}
-		pills = append(pills, zone.Mark(fmt.Sprintf("period_%d", opt.days), st.Render(opt.label)))
+		pills = append(pills, st.Render(opt.label))
 	}
 	periodBar := strings.Join(pills, " ")
 

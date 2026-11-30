@@ -10,7 +10,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
-	zone "github.com/lrstanley/bubblezone"
 )
 
 func (a *App) updateJournals(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -214,7 +213,7 @@ func (a *App) viewJournals(availHeight int) string {
 					if i == a.selectedIdx {
 						st = st.Bold(true).Background(lipgloss.Color(p.SurfaceHi)).Foreground(lipgloss.Color(p.Secondary))
 					}
-					cards = append(cards, zone.Mark(fmt.Sprintf("journal_%d", i), st.Render(row)))
+					cards = append(cards, st.Render(row))
 				} else {
 					title := truncate(j.Topic, max(10, innerW-6))
 					emo := ""
@@ -227,7 +226,7 @@ func (a *App) viewJournals(availHeight int) string {
 					if i == a.selectedIdx {
 						st = a.styles.CardSelected
 					}
-					cards = append(cards, zone.Mark(fmt.Sprintf("journal_%d", i), st.Width(max(16, innerW-2)).Render(line1+"\n"+line2)))
+					cards = append(cards, st.Width(max(16, innerW-2)).Render(line1+"\n"+line2))
 				}
 			}
 		}

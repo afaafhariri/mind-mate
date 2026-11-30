@@ -7,12 +7,11 @@ type PTTMode int
 
 const (
 	PTTIdle         PTTMode = iota
-	PTTMouseHold            // True MousePress -> MouseRelease on the TUI mic button
-	PTTKeyboardHold         // Hold hotkey (F2 / Alt+V) with repeat-watchdog release detection
+	PTTKeyboardHold         // Hold hotkey (Ctrl+T or Space on Voice control) with repeat-watchdog release
 	PTTToggle               // Explicit Ctrl+R toggle fallback
 )
 
-// PTTState manages press-and-hold timing across mouse hold, keyboard hold, and toggle fallback.
+// PTTState manages keyboard press-and-hold and toggle recording sessions.
 type PTTState struct {
 	Mode          PTTMode
 	LastKeyBeat   time.Time
@@ -29,12 +28,6 @@ const (
 // Active returns true if any push-to-talk or toggle recording mode is engaged.
 func (p *PTTState) Active() bool {
 	return p.Mode != PTTIdle
-}
-
-// BeginMouseHold enters true mouse press-and-hold mode.
-func (p *PTTState) BeginMouseHold() {
-	p.Mode = PTTMouseHold
-	p.KeyRepeatSeen = false
 }
 
 // OnKeyHoldBeat starts keyboard hold mode on first press or refreshes the watchdog on key repeats.
