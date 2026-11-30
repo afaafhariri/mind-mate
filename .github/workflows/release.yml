@@ -9,39 +9,145 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-14
             goos: darwin
+            goarch: arm64
+            ext: tar.gz
+          - os: macos-14
+            goos: darwin
+            goarch: amd64
+            ext: tar.gz
           - os: ubuntu-latest
             goos: linux
+            goarch: amd64
+            ext: tar.gz
           - os: windows-latest
             goos: windows
+            goarch: amd64
+            ext: zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
 
       - name: Install Linux ALSA headers
         if: matrix.goos == 'linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
 
       - name: Run tests
-        run: go test -v ./...
+        if: matrix.goarch == 'arm64' || matrix.goos != 'darwin'
+        run: go test ./...
 
-      - name: Run GoReleaser (macOS publishes release & manifests)
-        if: matrix.goos == 'darwin'
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          version: "~> v2"
-          args: release --clean
+      - name: Build & Package (Unix)
+        if: matrix.goos != 'windows'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CGO_ENABLED: "1"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${SHORT_SHA}" -o dist/mindmate ./cmd/mindmate
+          tar -czf "dist/mindmate_${VERSION}_${GOOS}_${GOARCH}.tar.gz" -C dist mindmate
+
+      - name: Build & Package (Windows)
+        if: matrix.goos == 'windows'
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${SHORT_SHA}" -o dist/mindmate.exe ./cmd/mindmate
+          7z a "dist/mindmate_${VERSION}_windows_amd64.zip" ./dist/mindmate.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*.${{ matrix.ext }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 Checksums
+        working-directory: artifacts
+        run: sha256sum * > checksums.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" artifacts/* \
+            --title "Mind Mate ${GITHUB_REF_NAME}" \
+            --generate-notes
+
+      - name: Update Homebrew Tap (if HOMEBREW_TAP_TOKEN is configured)
+        if: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          SHA_DARWIN_ARM64="$(grep "darwin_arm64.tar.gz" artifacts/checksums.txt | awk '{print $1}')"
+          SHA_DARWIN_AMD64="$(grep "darwin_amd64.tar.gz" artifacts/checksums.txt | awk '{print $1}')"
+          SHA_LINUX_AMD64="$(grep "linux_amd64.tar.gz" artifacts/checksums.txt | awk '{print $1}')"
+
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/afaafhariri/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cat > tap/Formula/mindmate.rb <<EOF
+          class Mindmate < Formula
+            desc "Colorful, animated Go TUI for daily journaling, voice typing, and Gemini RAG"
+            homepage "https://github.com/afaafhariri/mind-mate"
+            version "${VERSION}"
+            license "MIT"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/afaafhariri/mind-mate/releases/download/v${VERSION}/mindmate_${VERSION}_darwin_arm64.tar.gz"
+                sha256 "${SHA_DARWIN_ARM64}"
+              else
+                url "https://github.com/afaafhariri/mind-mate/releases/download/v${VERSION}/mindmate_${VERSION}_darwin_amd64.tar.gz"
+                sha256 "${SHA_DARWIN_AMD64}"
+              end
+            end
+
+            on_linux do
+              url "https://github.com/afaafhariri/mind-mate/releases/download/v${VERSION}/mindmate_${VERSION}_linux_amd64.tar.gz"
+              sha256 "${SHA_LINUX_AMD64}"
+            end
+
+            def install
+              bin.install "mindmate"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/mindmate --version")
+            end
+          end
+          EOF
+
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/mindmate.rb
+          git commit -m "chore(formula): update mindmate to v${VERSION}"
+          git push origin HEAD

@@ -4,11 +4,11 @@ project_name: mindmate
 
 before:
   hooks:
-    - go mod tidy
     - go test ./...
 
+# Local snapshot builds on macOS (CI handles native multi-OS CGO builds in .github/workflows/release.yml).
 builds:
-  - id: mindmate
+  - id: mindmate-darwin
     main: ./cmd/mindmate
     binary: mindmate
     env:
@@ -17,41 +17,14 @@ builds:
       - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}}
     goos:
       - darwin
-      - linux
-      - windows
     goarch:
-      - amd64
       - arm64
+      - amd64
 
 archives:
   - id: default
     formats: [tar.gz]
-    format_overrides:
-      - goos: windows
-        formats: [zip]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
 checksum:
   name_template: "checksums.txt"
-
-brews:
-  - name: mindmate
-    homepage: "https://github.com/afaafhariri/mind-mate"
-    description: "Colorful, animated Go TUI for daily journaling, mental wellbeing, press-and-hold voice typing, and Gemini RAG"
-    license: "MIT"
-    repository:
-      owner: afaafhariri
-      name: homebrew-tap
-    install: |
-      bin.install "mindmate"
-    test: |
-      system "#{bin}/mindmate", "--version"
-
-scoops:
-  - name: mindmate
-    homepage: "https://github.com/afaafhariri/mind-mate"
-    description: "Colorful, animated Go TUI for daily journaling, mental wellbeing, press-and-hold voice typing, and Gemini RAG"
-    license: "MIT"
-    repository:
-      owner: afaafhariri
-      name: scoop-bucket

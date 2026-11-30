@@ -14,20 +14,34 @@ A colorful, animated terminal UI app written in Go for daily journaling and ment
 - Guided breathing exercises
 - Local-first SQLite storage
 
-## Quick Start
+## Install
 
-Build and run from source (Go 1.24+):
+Homebrew (macOS and Linux):
+
+```bash
+brew install afaafhariri/tap/mindmate
+```
+
+Install script (macOS and Linux):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/afaafhariri/mind-mate/master/scripts/install.sh | sh
+```
+
+Or build from source (Go 1.24+):
 
 ```bash
 go build -o mindmate ./cmd/mindmate
 ./mindmate
 ```
 
+## Quick Start
+
 Set your Gemini API key (or paste it inside Settings) to enable RAG chat and voice typing:
 
 ```bash
 export GEMINI_API_KEY="your-gemini-api-key"
-./mindmate
+mindmate
 ```
 
 ## CLI Flags
