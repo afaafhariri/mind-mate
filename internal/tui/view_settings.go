@@ -36,42 +36,78 @@ func (a *App) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "esc":
-		a.settingsFocus = -1
-		a.blurSettingsInputs()
+		a.enterNavMode()
 		return a, nil
 	case "tab", "down":
 		if a.settingsFocus < 0 {
 			a.settingsFocus = 0
 		} else {
-			a.settingsFocus = (a.settingsFocus + 1) % 6
+			a.settingsFocus = (a.settingsFocus + 1) % 7
 		}
 		a.focusSettingsInput(a.settingsFocus)
 		return a, nil
-	case "shift+tab", "up":
+	case "shift+tab", "backtab", "up":
 		if a.settingsFocus <= 0 {
-			a.settingsFocus = 5
-		} else {
-			a.settingsFocus--
+			a.enterNavMode()
+			return a, nil
 		}
+		a.settingsFocus--
 		a.focusSettingsInput(a.settingsFocus)
 		return a, nil
+	case "left", "h":
+		switch a.settingsFocus {
+		case 4: // Themes row
+			all := theme.All()
+			idx := 0
+			for i, t := range all {
+				if t.ID == a.cfg.Theme {
+					idx = i
+					break
+				}
+			}
+			prev := all[(idx-1+len(all))%len(all)]
+			a.cfg.Theme = prev.ID
+			a.styles = theme.NewStyles(prev)
+			_ = a.cfg.Save()
+			a.setToast("Theme: "+prev.Name, false)
+			return a, nil
+		case 6: // Re-index -> Save
+			a.settingsFocus = 5
+			return a, nil
+		}
+	case "right", "l":
+		switch a.settingsFocus {
+		case 4: // Themes row
+			next := theme.Next(a.cfg.Theme)
+			a.cfg.Theme = next.ID
+			a.styles = theme.NewStyles(next)
+			_ = a.cfg.Save()
+			a.setToast("Theme: "+next.Name, false)
+			return a, nil
+		case 5: // Save -> Re-index
+			a.settingsFocus = 6
+			return a, nil
+		}
+	case "alt+s", "f5":
+		return a, a.saveSettings()
 	case "enter":
-		if a.settingsFocus == 4 {
+		switch a.settingsFocus {
+		case 5:
 			return a, a.saveSettings()
-		}
-		if a.settingsFocus == 5 {
+		case 6:
 			return a, a.triggerReindex()
-		}
-		if a.settingsFocus >= 0 && a.settingsFocus < 4 {
-			a.settingsFocus++
-			a.focusSettingsInput(a.settingsFocus)
+		default:
+			if a.settingsFocus >= 0 && a.settingsFocus < 5 {
+				a.settingsFocus++
+				a.focusSettingsInput(a.settingsFocus)
+			}
 		}
 		return a, nil
 	case " ":
-		if a.settingsFocus == 4 {
+		if a.settingsFocus == 5 {
 			return a, a.saveSettings()
 		}
-		if a.settingsFocus == 5 {
+		if a.settingsFocus == 6 {
 			return a, a.triggerReindex()
 		}
 	}
@@ -178,7 +214,7 @@ func (a *App) viewSettings(availHeight int) string {
 		Background(lipgloss.Color(p.Surface)).
 		Padding(0, 2)
 	saveLabel := "  Save  "
-	if a.settingsFocus == 4 {
+	if a.settingsFocus == 5 {
 		saveStyle = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(lipgloss.Color(p.Bg)).
@@ -192,7 +228,7 @@ func (a *App) viewSettings(availHeight int) string {
 		Background(lipgloss.Color(p.Surface)).
 		Padding(0, 2)
 	reindexLabel := fmt.Sprintf("  Re-index RAG (%d)  ", a.store.IndexedChunkCount())
-	if a.settingsFocus == 5 {
+	if a.settingsFocus == 6 {
 		reindexStyle = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(lipgloss.Color(p.Bg)).
@@ -202,6 +238,11 @@ func (a *App) viewSettings(availHeight int) string {
 	}
 
 	actionRow := "  " + saveStyle.Render(saveLabel) + "  " + reindexStyle.Render(reindexLabel)
+
+	themeHeader := a.styles.Subtitle.Render("  Themes (←/→ to switch):")
+	if a.settingsFocus == 4 {
+		themeHeader = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Primary)).Render("▸ Themes (←/→ to switch):")
+	}
 
 	compact := availHeight < 24
 	var rows []string
@@ -218,14 +259,14 @@ func (a *App) viewSettings(availHeight int) string {
 	if !compact {
 		rows = append(rows,
 			"",
-			a.styles.Subtitle.Render("Themes (Esc then [t] to cycle):"),
+			themeHeader,
 			themeRow,
 			a.styles.Muted.Render(truncate("DB: "+a.cfg.DBPath, innerW)),
 			a.styles.Muted.Render(truncate("Cfg: "+a.cfg.ConfigPath, innerW)),
 			"",
 		)
 	} else {
-		rows = append(rows, themeRow)
+		rows = append(rows, themeHeader, themeRow)
 	}
 	rows = append(rows, actionRow)
 

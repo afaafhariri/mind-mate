@@ -25,7 +25,20 @@ var periodOptions = []struct {
 
 func (a *App) updateDashboard(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "p":
+	case "esc":
+		a.enterNavMode()
+		return a, nil
+	case "left", "h":
+		idx := 0
+		for i, opt := range periodOptions {
+			if opt.days == a.dashboardPeriod {
+				idx = i
+				break
+			}
+		}
+		a.dashboardPeriod = periodOptions[(idx-1+len(periodOptions))%len(periodOptions)].days
+		return a, a.loadAnalyticsCmd()
+	case "right", "l", "p":
 		idx := 0
 		for i, opt := range periodOptions {
 			if opt.days == a.dashboardPeriod {
@@ -38,6 +51,10 @@ func (a *App) updateDashboard(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "j", "down":
 		a.dashVP.LineDown(2)
 	case "k", "up":
+		if a.dashVP.AtTop() {
+			a.enterNavMode()
+			return a, nil
+		}
 		a.dashVP.LineUp(2)
 	case "pgdown", "ctrl+d":
 		a.dashVP.HalfViewDown()

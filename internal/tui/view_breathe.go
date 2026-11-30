@@ -54,13 +54,23 @@ var breathePatterns = []breathePattern{
 
 func (a *App) updateBreathe(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
+	case "esc", "up":
+		a.enterNavMode()
+		return a, nil
 	case " ", "enter":
 		a.breatheRunning = !a.breatheRunning
 		if a.breatheRunning {
 			return a, a.animTickCmd()
 		}
 		return a, nil
-	case "m":
+	case "left", "h":
+		a.breatheMode = (a.breatheMode - 1 + len(breathePatterns)) % len(breathePatterns)
+		a.breathePhase = 0
+		a.breatheElapsed = 0
+		a.orbRadius = 0.28
+		a.orbVel = 0
+		return a, nil
+	case "right", "l", "m":
 		a.breatheMode = (a.breatheMode + 1) % len(breathePatterns)
 		a.breathePhase = 0
 		a.breatheElapsed = 0
