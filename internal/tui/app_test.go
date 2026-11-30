@@ -224,3 +224,58 @@ func TestKeyboardFirstVoiceAndChatSources(t *testing.T) {
 		t.Fatalf("expected Shift+Tab from Sources to return to Voice(1), got %d", app.chatFocus)
 	}
 }
+
+func TestUniversalQuitAndUnsavedDraftGuard(t *testing.T) {
+	app, cleanup := newTestApp(t)
+	defer cleanup()
+
+	// 1. Clean state (no draft): Ctrl+Q quits immediately even while focused in Title input
+	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlQ})
+	if cmd == nil {
+		t.Fatalf("expected Ctrl+Q with empty draft to return tea.Quit cmd")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg on clean Ctrl+Q")
+	}
+
+	// 2. Footer always advertises Ctrl+Q: quit on every tab
+	for _, tab := range []Tab{TabWrite, TabJournals, TabDashboard, TabChat, TabBreathe, TabSettings} {
+		app.switchTab(tab)
+		if !strings.Contains(app.View(), "Ctrl+Q: quit") {
+			t.Fatalf("tab %s footer missing 'Ctrl+Q: quit'", tabNames[tab])
+		}
+	}
+
+	// 3. Unsaved draft guard: first Ctrl+Q warns, second Ctrl+Q quits cleanly
+	app.switchTab(TabWrite)
+	app.bodyInput.SetValue("Half-written journal entry")
+	_, cmd1 := app.Update(tea.KeyMsg{Type: tea.KeyCtrlQ})
+	if cmd1 != nil {
+		t.Fatalf("expected first Ctrl+Q with unsaved draft to warn instead of quitting immediately")
+	}
+	if !strings.Contains(app.toastText, "Unsaved draft") {
+		t.Fatalf("expected unsaved draft warning toast, got %q", app.toastText)
+	}
+
+	_, cmd2 := app.Update(tea.KeyMsg{Type: tea.KeyCtrlQ})
+	if cmd2 == nil {
+		t.Fatalf("expected second Ctrl+Q to quit")
+	}
+	if _, ok := cmd2().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg on second Ctrl+Q")
+	}
+
+	// 4. Command Palette "quit" triggers quit cleanly when draft is cleared
+	app.resetWriteDraft()
+	app.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	for _, r := range "quit" {
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	_, cmdPal := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmdPal == nil {
+		t.Fatalf("expected Command Palette 'Quit Mind Mate' to return quit cmd")
+	}
+	if _, ok := cmdPal().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg from Command Palette quit action")
+	}
+}

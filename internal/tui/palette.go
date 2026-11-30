@@ -29,6 +29,7 @@ var allPaletteActions = []paletteAction{
 	{id: "act_theme", title: "Cycle Color Theme", subtitle: "Action", keywords: "theme color palette dark"},
 	{id: "act_reindex", title: "Re-index Journals for RAG", subtitle: "Action", keywords: "reindex embed rag sync"},
 	{id: "act_help", title: "Show Keyboard Shortcuts", subtitle: "Help", keywords: "help keys shortcuts guide"},
+	{id: "act_quit", title: "Quit Mind Mate", subtitle: "Ctrl+Q", keywords: "quit exit close leave bye"},
 }
 
 func newPaletteInput() textinput.Model {
@@ -146,6 +147,8 @@ func (a *App) executePaletteAction(id string) tea.Cmd {
 	case "act_help":
 		a.showHelp = true
 		return nil
+	case "act_quit":
+		return a.requestQuit()
 	}
 	return nil
 }

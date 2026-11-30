@@ -111,12 +111,13 @@ type App struct {
 	animPhase   float64
 	now         time.Time
 
-	activeTab Tab
-	navMode   bool
-	toastText string
-	toastErr  bool
-	toastEnd  time.Time
-	showHelp  bool
+	activeTab      Tab
+	navMode        bool
+	toastText      string
+	toastErr       bool
+	toastEnd       time.Time
+	quitArmedUntil time.Time
+	showHelp       bool
 
 	// Command Palette state (Ctrl+K)
 	showPalette   bool
@@ -498,13 +499,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
-	// Splash screen handling (allow Ctrl+C quit, 't' to cycle themes in hold mode, any other key continues).
+	// Splash screen handling (allow Ctrl+C/Ctrl+Q/q quit, 't' to cycle themes in hold mode, any other key continues).
 	if a.showSplash {
-		if key == "ctrl+c" {
-			if a.recorder != nil {
-				_ = a.recorder.Close()
-			}
-			return a, tea.Quit
+		if key == "ctrl+c" || key == "ctrl+q" || key == "q" {
+			return a, a.quitNow()
 		}
 		if a.splashHold && key == "t" {
 			next := theme.Next(a.cfg.Theme)
@@ -516,12 +514,9 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	// Global hard quit.
-	if key == "ctrl+c" {
-		if a.recorder != nil {
-			_ = a.recorder.Close()
-		}
-		return a, tea.Quit
+	// Universal quit from anywhere (even while typing or inside overlays), with unsaved draft protection.
+	if key == "ctrl+c" || key == "ctrl+q" {
+		return a, a.requestQuit()
 	}
 
 	// Command Palette toggle (Ctrl+K from anywhere).
@@ -606,10 +601,7 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.refreshChatViewport()
 			return a, nil
 		case "q":
-			if a.recorder != nil {
-				_ = a.recorder.Close()
-			}
-			return a, tea.Quit
+			return a, a.requestQuit()
 		}
 		return a, nil
 	}
@@ -638,10 +630,7 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "]":
 			return a, a.switchTab(Tab((int(a.activeTab) + 1) % len(tabNames)))
 		case "q":
-			if a.recorder != nil {
-				_ = a.recorder.Close()
-			}
-			return a, tea.Quit
+			return a, a.requestQuit()
 		case "?":
 			a.showHelp = true
 			return a, nil
@@ -845,6 +834,27 @@ func (a *App) jumpToJournalByID(id int64) {
 			return
 		}
 	}
+}
+
+func (a *App) hasUnsavedDraft() bool {
+	return strings.TrimSpace(a.topicInput.Value()) != "" || strings.TrimSpace(a.bodyInput.Value()) != ""
+}
+
+func (a *App) quitNow() tea.Cmd {
+	if a.recorder != nil {
+		_ = a.recorder.Close()
+	}
+	return tea.Quit
+}
+
+func (a *App) requestQuit() tea.Cmd {
+	now := time.Now()
+	if !a.hasUnsavedDraft() || now.Before(a.quitArmedUntil) {
+		return a.quitNow()
+	}
+	a.quitArmedUntil = now.Add(4 * time.Second)
+	a.setToast("Unsaved draft — press Ctrl+Q / Ctrl+C again to quit, or F5 to save", true)
+	return nil
 }
 
 func (a *App) setToast(text string, isErr bool) {
@@ -1093,14 +1103,14 @@ func (a *App) renderFooter() string {
 		}
 	}
 
-	// Right-side status pills.
+	// Right-side status pills (always show Ctrl+Q: quit when no toast is overriding).
 	var statusParts []string
 	if a.toastText != "" {
 		st := a.styles.Toast
 		if a.toastErr {
 			st = st.Background(lipgloss.Color(p.Danger))
 		}
-		statusParts = append(statusParts, st.Render(truncate(a.toastText, max(16, innerW/2))))
+		statusParts = append(statusParts, st.Render(truncate(a.toastText, max(20, innerW-2))))
 	} else {
 		if a.ragIndexing {
 			statusParts = append(statusParts, a.styles.BadgeWarn.Render("⟳ Indexing"))
@@ -1110,6 +1120,7 @@ func (a *App) renderFooter() string {
 		} else {
 			statusParts = append(statusParts, a.styles.BadgeWarn.Render("○ API Key [6]"))
 		}
+		statusParts = append(statusParts, a.styles.Muted.Render("· Ctrl+Q: quit"))
 	}
 
 	right := strings.Join(statusParts, " ")
@@ -1142,7 +1153,8 @@ func (a *App) renderHelpOverlay() string {
 		"  [ / ]            Switch tabs left/right when not typing",
 		"  t                Cycle colorful wellbeing themes",
 		"  ?                Toggle this help guide",
-		"  q / Ctrl+C       Quit Mind Mate cleanly",
+		"  Ctrl+Q / Ctrl+C  Quit from anywhere (2-press safeguard if draft is unsaved)",
+		"  q                Quit when not typing in a text field",
 		"",
 		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Secondary)).Render("Press-and-Hold Voice Typing"),
 		"  Hold Ctrl+T      Hold while speaking from Write or Ask RAG; release to transcribe",
