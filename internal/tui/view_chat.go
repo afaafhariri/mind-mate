@@ -19,13 +19,42 @@ func (a *App) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "esc":
-		a.chatInput.Blur()
+		a.enterNavMode()
 		return a, nil
 	case "pgup", "ctrl+u":
 		a.chatVP.HalfViewUp()
 		return a, nil
 	case "pgdown", "ctrl+d":
 		a.chatVP.HalfViewDown()
+		return a, nil
+	case "up":
+		if a.chatInput.Focused() {
+			a.chatInput.Blur()
+			a.chatVP.LineUp(2)
+			return a, nil
+		}
+		if a.chatVP.AtTop() {
+			a.enterNavMode()
+			return a, nil
+		}
+		a.chatVP.LineUp(2)
+		return a, nil
+	case "down":
+		if !a.chatInput.Focused() {
+			if a.chatVP.AtBottom() {
+				a.chatInput.Focus()
+			} else {
+				a.chatVP.LineDown(2)
+			}
+			return a, nil
+		}
+		return a, nil
+	case "tab", "shift+tab", "backtab":
+		if a.chatInput.Focused() {
+			a.chatInput.Blur()
+		} else {
+			a.chatInput.Focus()
+		}
 		return a, nil
 	case "enter":
 		if !a.chatInput.Focused() {
@@ -43,17 +72,17 @@ func (a *App) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if !a.chatInput.Focused() {
-		if key == "i" {
+		switch key {
+		case "i":
 			a.chatInput.Focus()
-			return a, nil
-		}
-		if key == "j" || key == "down" {
-			a.chatVP.LineDown(2)
-			return a, nil
-		}
-		if key == "k" || key == "up" {
+		case "j":
+			if a.chatVP.AtBottom() {
+				a.chatInput.Focus()
+			} else {
+				a.chatVP.LineDown(2)
+			}
+		case "k":
 			a.chatVP.LineUp(2)
-			return a, nil
 		}
 		return a, nil
 	}

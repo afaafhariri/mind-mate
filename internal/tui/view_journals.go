@@ -46,6 +46,9 @@ func (a *App) updateJournals(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch key {
+	case "esc":
+		a.enterNavMode()
+		return a, nil
 	case "/":
 		a.searching = true
 		a.searchInput.Focus()
@@ -60,6 +63,8 @@ func (a *App) updateJournals(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if a.selectedIdx > 0 {
 			a.selectedIdx--
 			a.refreshReaderContent()
+		} else {
+			a.enterNavMode()
 		}
 		return a, nil
 	case "pgdown", "ctrl+d":

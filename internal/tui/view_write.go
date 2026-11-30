@@ -65,24 +65,25 @@ func (a *App) updateWrite(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+y":
 		return a, a.copyBodyToClipboard()
 	case "esc":
-		// Blur inputs so user can press 1-6, t, q easily.
-		a.writeFocus = 2
-		a.topicInput.Blur()
-		a.bodyInput.Blur()
+		a.enterNavMode()
 		return a, nil
 	case "tab":
 		a.writeFocus = (a.writeFocus + 1) % 8
 		a.syncWriteFocus()
 		return a, nil
-	case "shift+tab":
+	case "shift+tab", "backtab":
 		a.writeFocus = (a.writeFocus + 7) % 8
 		a.syncWriteFocus()
 		return a, nil
 	}
 
-	// Topic field
+	// Topic field (0): ↑ enters Nav Mode, ↓/Enter moves into Body.
 	if a.writeFocus == 0 {
-		if key == "enter" {
+		switch key {
+		case "up":
+			a.enterNavMode()
+			return a, nil
+		case "down", "enter":
 			a.writeFocus = 1
 			a.syncWriteFocus()
 			return a, nil
@@ -92,14 +93,42 @@ func (a *App) updateWrite(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, cmd
 	}
 
-	// Body textarea
+	// Body textarea (1): ↑ on first line moves up to Title; ↓ on last line moves down to Mood.
 	if a.writeFocus == 1 {
+		switch key {
+		case "up":
+			if a.bodyInput.Line() == 0 {
+				a.writeFocus = 0
+				a.syncWriteFocus()
+				return a, nil
+			}
+		case "down":
+			if a.bodyInput.Line() >= a.bodyInput.LineCount()-1 {
+				a.writeFocus = 2
+				a.syncWriteFocus()
+				return a, nil
+			}
+		}
 		var cmd tea.Cmd
 		a.bodyInput, cmd = a.bodyInput.Update(msg)
 		return a, cmd
 	}
 
-	// Mindful check-in controls (Mood=2, Anxiety=3, Sleep=4, Emotion=5, Triggers=6)
+	// Free vertical ↑/↓ navigation across Check-In & Actions (2..7).
+	switch key {
+	case "up", "k":
+		a.writeFocus--
+		a.syncWriteFocus()
+		return a, nil
+	case "down", "j":
+		if a.writeFocus < 7 {
+			a.writeFocus++
+			a.syncWriteFocus()
+		}
+		return a, nil
+	}
+
+	// Mindful check-in & action controls (Mood=2, Anxiety=3, Sleep=4, Emotion=5, Triggers=6, Actions=7)
 	switch a.writeFocus {
 	case 2:
 		switch key {
@@ -145,13 +174,21 @@ func (a *App) updateWrite(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.draftTriggers[trig] = !a.draftTriggers[trig]
 		}
 	case 7:
-		if key == "enter" || key == " " {
-			return a, a.saveDraftCmd()
+		switch key {
+		case "left", "h":
+			a.writeActionIdx = (a.writeActionIdx + 1) % 2
+		case "right", "l":
+			a.writeActionIdx = (a.writeActionIdx + 1) % 2
+		case "enter", " ":
+			if a.writeActionIdx == 0 {
+				return a, a.saveDraftCmd()
+			}
+			return a, a.copyBodyToClipboard()
 		}
 	}
 
-	if key == "i" || key == "enter" {
-		if a.writeFocus >= 2 && a.writeFocus <= 5 {
+	if key == "i" {
+		if a.writeFocus >= 2 {
 			a.writeFocus = 1
 			a.syncWriteFocus()
 		}
@@ -336,11 +373,14 @@ func (a *App) viewWrite(availHeight int) string {
 	}
 	voicePill := components.RenderVoiceBar("voice_write", recording, a.transcribing, elapsed, a.smoothBars, a.animPhase, a.styles, voiceMaxW)
 
+	saveFocused := a.writeFocus == 7 && a.writeActionIdx == 0
+	copyFocused := a.writeFocus == 7 && a.writeActionIdx == 1
+
 	saveLabel := " 💾 Save (Alt+S/F5) "
 	if usableW < 85 {
 		saveLabel = " 💾 Save "
 	}
-	if a.writeFocus == 7 {
+	if saveFocused {
 		saveLabel = " ▸ 💾 Save (Enter) "
 	}
 	if a.savingJournal {
@@ -348,7 +388,7 @@ func (a *App) viewWrite(availHeight int) string {
 	}
 	saveBorder := lipgloss.RoundedBorder()
 	saveBorderColor := lipgloss.Color(p.Success)
-	if a.writeFocus == 7 {
+	if saveFocused {
 		saveBorder = lipgloss.ThickBorder()
 		saveBorderColor = lipgloss.Color(p.Primary)
 	}
@@ -365,10 +405,22 @@ func (a *App) viewWrite(availHeight int) string {
 	if usableW < 95 {
 		copyLabel = "📋 Copy"
 	}
+	if copyFocused {
+		copyLabel = "▸ 📋 Copy (Enter)"
+	}
+	copyBorder := lipgloss.RoundedBorder()
+	copyBorderColor := lipgloss.Color(p.Muted)
+	copyFg := lipgloss.Color(p.Subtext)
+	if copyFocused {
+		copyBorder = lipgloss.ThickBorder()
+		copyBorderColor = lipgloss.Color(p.Secondary)
+		copyFg = lipgloss.Color(p.Text)
+	}
 	copyBtn := zone.Mark("btn_copy", lipgloss.NewStyle().
-		Foreground(lipgloss.Color(p.Subtext)).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color(p.Muted)).
+		Bold(copyFocused).
+		Foreground(copyFg).
+		Border(copyBorder).
+		BorderForeground(copyBorderColor).
 		Padding(0, 1).
 		Render(copyLabel))
 

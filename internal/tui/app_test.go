@@ -84,3 +84,106 @@ func TestAppAllTabsRenderResponsivelyAcrossSizes(t *testing.T) {
 		}
 	}
 }
+
+func newTestApp(t *testing.T) (*App, func()) {
+	t.Helper()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open memory store: %v", err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.DBPath = ":memory:"
+	gemini := rag.NewGeminiClient("", cfg.ChatModel, cfg.EmbedModel)
+	ragSvc := rag.NewService(st, gemini)
+	tr := voice.NewGeminiTranscriber(gemini)
+	app := NewApp(cfg, st, gemini, ragSvc, nil, tr, true)
+	app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	return app, func() { _ = st.Close() }
+}
+
+func TestFreeBidirectionalWriteNavigation(t *testing.T) {
+	app, cleanup := newTestApp(t)
+	defer cleanup()
+
+	// Start at Title (0), move down freely through Body(1) -> Mood(2) -> ... -> Actions(7)
+	if app.writeFocus != 0 {
+		t.Fatalf("expected initial writeFocus=0, got %d", app.writeFocus)
+	}
+	for expected := 1; expected <= 7; expected++ {
+		app.Update(tea.KeyMsg{Type: tea.KeyDown})
+		if app.writeFocus != expected {
+			t.Fatalf("down step: expected writeFocus=%d, got %d", expected, app.writeFocus)
+		}
+	}
+
+	// Left/Right on Actions switches Save(0) <-> Copy(1)
+	app.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if app.writeActionIdx != 1 {
+		t.Fatalf("expected writeActionIdx=1 after Right, got %d", app.writeActionIdx)
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if app.writeActionIdx != 0 {
+		t.Fatalf("expected writeActionIdx=0 after Left, got %d", app.writeActionIdx)
+	}
+
+	// Move freely back UP all the way to Title(0)
+	for expected := 6; expected >= 0; expected-- {
+		app.Update(tea.KeyMsg{Type: tea.KeyUp})
+		if app.writeFocus != expected {
+			t.Fatalf("up step: expected writeFocus=%d, got %d", expected, app.writeFocus)
+		}
+	}
+
+	// One more Up from Title enters top-bar Nav Mode
+	app.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if !app.navMode {
+		t.Fatalf("expected Up from Title to enter Nav Mode")
+	}
+
+	// Down exits Nav Mode back to Write
+	app.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if app.navMode {
+		t.Fatalf("expected Down to exit Nav Mode")
+	}
+
+	// Shift+Tab moves backward wrapping from 0 -> 7
+	app.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if app.writeFocus != 7 {
+		t.Fatalf("expected Shift+Tab from 0 to wrap to 7, got %d", app.writeFocus)
+	}
+}
+
+func TestNavModeAndCommandPalette(t *testing.T) {
+	app, cleanup := newTestApp(t)
+	defer cleanup()
+
+	// Esc enters Nav Mode and Right/Left glides across tabs freely
+	app.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !app.navMode {
+		t.Fatalf("expected Esc to enter Nav Mode")
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if app.activeTab != TabJournals || !app.navMode {
+		t.Fatalf("expected Right in Nav Mode to switch to Journals and stay in Nav Mode, got tab=%d nav=%v", app.activeTab, app.navMode)
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if app.activeTab != TabWrite {
+		t.Fatalf("expected Left in Nav Mode to return to Write, got tab=%d", app.activeTab)
+	}
+
+	// Ctrl+K opens Command Palette, filter "breathe", Enter switches directly to TabBreathe
+	app.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	if !app.showPalette {
+		t.Fatalf("expected Ctrl+K to open Command Palette")
+	}
+	for _, r := range "breathe" {
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if app.showPalette {
+		t.Fatalf("expected Enter to close Command Palette")
+	}
+	if app.activeTab != TabBreathe {
+		t.Fatalf("expected Command Palette to switch to TabBreathe, got %d", app.activeTab)
+	}
+}

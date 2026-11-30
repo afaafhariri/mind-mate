@@ -113,10 +113,16 @@ type App struct {
 	now         time.Time
 
 	activeTab Tab
+	navMode   bool
 	toastText string
 	toastErr  bool
 	toastEnd  time.Time
 	showHelp  bool
+
+	// Command Palette state (Ctrl+K)
+	showPalette   bool
+	paletteInput  textinput.Model
+	paletteCursor int
 
 	// Voice Push-to-Talk state
 	ptt          voice.PTTState
@@ -130,7 +136,8 @@ type App struct {
 	editingID      int64 // 0 = creating new entry
 	topicInput     textinput.Model
 	bodyInput      textarea.Model
-	writeFocus     int // 0=topic, 1=body, 2=mood, 3=anxiety, 4=sleep, 5=emotion, 6=triggers, 7=save
+	writeFocus     int // 0=topic, 1=body, 2=mood, 3=anxiety, 4=sleep, 5=emotion, 6=triggers, 7=actions
+	writeActionIdx int // 0=save, 1=copy
 	draftMood      int
 	draftAnxiety   int
 	draftSleep     int
@@ -236,6 +243,7 @@ func NewApp(cfg *config.Config, st *store.Store, gemini *rag.GeminiClient, ragSv
 		splashUntil:     time.Now().Add(950 * time.Millisecond),
 		now:             time.Now(),
 		activeTab:       TabWrite,
+		paletteInput:    newPaletteInput(),
 		barSpring:       harmonica.NewSpring(harmonica.FPS(20), 8.0, 0.72),
 		topicInput:      topic,
 		bodyInput:       body,
@@ -520,6 +528,15 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, tea.Quit
 	}
 
+	// Command Palette toggle (Ctrl+K from anywhere).
+	if a.showPalette {
+		return a.updatePalette(msg)
+	}
+	if key == "ctrl+k" {
+		a.openPalette()
+		return a, nil
+	}
+
 	// Close help overlay if open.
 	if a.showHelp {
 		if key == "?" || key == "esc" || key == "q" {
@@ -528,8 +545,12 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	// Alt+1..6 switches tabs instantly from anywhere (even inside text inputs!).
+	// Universal tab cycling from anywhere (even while typing).
 	switch key {
+	case "ctrl+left":
+		return a, a.switchTab(Tab((int(a.activeTab) - 1 + len(tabNames)) % len(tabNames)))
+	case "ctrl+right":
+		return a, a.switchTab(Tab((int(a.activeTab) + 1) % len(tabNames)))
 	case "alt+1":
 		return a, a.switchTab(TabWrite)
 	case "alt+2":
@@ -542,6 +563,59 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, a.switchTab(TabBreathe)
 	case "alt+6":
 		return a, a.switchTab(TabSettings)
+	}
+
+	// Top-bar Navigation Mode (entered via Esc or ↑ from top control).
+	if a.navMode {
+		switch key {
+		case "left", "h", "shift+tab", "backtab":
+			prev := Tab((int(a.activeTab) - 1 + len(tabNames)) % len(tabNames))
+			cmd := a.switchTab(prev)
+			a.enterNavMode()
+			return a, cmd
+		case "right", "l", "tab":
+			next := Tab((int(a.activeTab) + 1) % len(tabNames))
+			cmd := a.switchTab(next)
+			a.enterNavMode()
+			return a, cmd
+		case "down", "enter", "i", "esc":
+			a.exitNavMode()
+			return a, nil
+		case "/":
+			a.openPalette()
+			return a, nil
+		case "1":
+			return a, a.switchTab(TabWrite)
+		case "2":
+			return a, a.switchTab(TabJournals)
+		case "3":
+			return a, a.switchTab(TabDashboard)
+		case "4":
+			return a, a.switchTab(TabChat)
+		case "5":
+			return a, a.switchTab(TabBreathe)
+		case "6":
+			return a, a.switchTab(TabSettings)
+		case "?":
+			a.showHelp = true
+			return a, nil
+		case "t":
+			next := theme.Next(a.cfg.Theme)
+			a.cfg.Theme = next.ID
+			a.styles = theme.NewStyles(next)
+			_ = a.cfg.Save()
+			a.setToast("Theme: "+next.Name, false)
+			a.refreshReaderContent()
+			a.refreshDashboardViewport()
+			a.refreshChatViewport()
+			return a, nil
+		case "q":
+			if a.recorder != nil {
+				_ = a.recorder.Close()
+			}
+			return a, tea.Quit
+		}
+		return a, nil
 	}
 
 	// Voice typing press-and-hold (F2 or Alt+V) & toggle fallback (Ctrl+R) work in Write & Ask RAG!
@@ -563,6 +637,10 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Global shortcuts when NOT actively typing into a text input.
 	if !a.isTypingInput() {
 		switch key {
+		case "[":
+			return a, a.switchTab(Tab((int(a.activeTab) - 1 + len(tabNames)) % len(tabNames)))
+		case "]":
+			return a, a.switchTab(Tab((int(a.activeTab) + 1) % len(tabNames)))
 		case "q":
 			if a.recorder != nil {
 				_ = a.recorder.Close()
@@ -740,8 +818,34 @@ func (a *App) isTypingInput() bool {
 	return false
 }
 
+func (a *App) enterNavMode() {
+	a.navMode = true
+	a.topicInput.Blur()
+	a.bodyInput.Blur()
+	a.searchInput.Blur()
+	a.searching = false
+	a.chatInput.Blur()
+	a.blurSettingsInputs()
+}
+
+func (a *App) exitNavMode() {
+	a.navMode = false
+	switch a.activeTab {
+	case TabWrite:
+		a.syncWriteFocus()
+	case TabChat:
+		a.chatInput.Focus()
+	case TabSettings:
+		if a.settingsFocus < 0 {
+			a.settingsFocus = 0
+		}
+		a.focusSettingsInput(a.settingsFocus)
+	}
+}
+
 func (a *App) switchTab(t Tab) tea.Cmd {
 	a.activeTab = t
+	a.navMode = false
 	a.confirmDeleteID = 0
 	a.searching = false
 	a.searchInput.Blur()
@@ -752,12 +856,7 @@ func (a *App) switchTab(t Tab) tea.Cmd {
 
 	switch t {
 	case TabWrite:
-		switch a.writeFocus {
-		case 0:
-			a.topicInput.Focus()
-		case 1:
-			a.bodyInput.Focus()
-		}
+		a.syncWriteFocus()
 	case TabJournals:
 		a.refreshReaderContent()
 		return a.loadJournalsCmd()
@@ -767,6 +866,9 @@ func (a *App) switchTab(t Tab) tea.Cmd {
 		a.chatInput.Focus()
 		a.refreshChatViewport()
 	case TabSettings:
+		if a.settingsFocus < 0 {
+			a.settingsFocus = 0
+		}
 		a.focusSettingsInput(a.settingsFocus)
 	}
 	return nil
@@ -908,6 +1010,10 @@ func (a *App) View() string {
 		return a.renderSplash()
 	}
 
+	if a.showPalette {
+		return zone.Scan(a.renderPaletteOverlay())
+	}
+
 	if a.showHelp {
 		return zone.Scan(a.renderHelpOverlay())
 	}
@@ -1033,7 +1139,12 @@ func (a *App) renderHeader() string {
 	for i, label := range labels {
 		var rendered string
 		if Tab(i) == a.activeTab {
-			rendered = a.styles.TabActive.Render(label)
+			st := a.styles.TabActive
+			if a.navMode {
+				st = st.Background(lipgloss.Color(p.Secondary)).Underline(true)
+				label = "▸" + label + "◂"
+			}
+			rendered = st.Render(label)
 		} else if innerW < 74 {
 			rendered = lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(label)
 		} else {
@@ -1071,7 +1182,11 @@ func (a *App) renderHeader() string {
 		line = lipgloss.NewStyle().MaxWidth(innerW).Render(left)
 	}
 
-	return a.styles.Header.Width(a.width).MaxWidth(a.width).MaxHeight(2).Render(line)
+	headerStyle := a.styles.Header
+	if a.navMode {
+		headerStyle = headerStyle.BorderForeground(lipgloss.Color(p.Secondary))
+	}
+	return headerStyle.Width(a.width).MaxWidth(a.width).MaxHeight(2).Render(line)
 }
 
 func (a *App) renderFooter() string {
@@ -1079,19 +1194,24 @@ func (a *App) renderFooter() string {
 	innerW := max(20, a.width-2) // accounts for Footer Padding(0, 1)
 
 	var hints string
-	switch a.activeTab {
-	case TabWrite:
-		hints = "Tab/Shift+Tab: move · ←/→: adjust/select · Space: toggle trigger · Alt+S/F5: save · Hold F2/Mouse: voice"
-	case TabJournals:
-		hints = "↑/↓: select · /: search · s: sort · n: new · e: edit · d: delete · t: theme · q: quit"
-	case TabDashboard:
-		hints = "p: cycle period (7d/14d/30d/90d/1y/All) · ↑/↓: scroll · t: theme · q: quit"
-	case TabChat:
-		hints = "Enter: ask RAG · Hold F2/Mouse: voice · Alt+1..6: tabs · Esc: unlock keys"
-	case TabBreathe:
-		hints = "Space: start/pause · m: switch pattern (Box / 4-7-8 / Coherent) · t: theme · q: quit"
-	case TabSettings:
-		hints = "Tab/↑↓: move · Enter on Save: save settings · Esc then t: theme · Esc: unlock keys"
+	if a.navMode {
+		navBadge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Bg)).Background(lipgloss.Color(p.Secondary)).Padding(0, 1).Render("NAV")
+		hints = navBadge + " ←/→: switch tabs · 1-6: jump · ↓/Enter: enter view · /: commands · t: theme · q: quit"
+	} else {
+		switch a.activeTab {
+		case TabWrite:
+			hints = "↑/↓/Tab/Shift+Tab: navigate · ←/→: adjust · Ctrl+K: commands · Esc: nav bar · Alt+S/F5: save"
+		case TabJournals:
+			hints = "↑/↓: select · /: search · s: sort · n: new · e: edit · c: copy · d: delete · Ctrl+K: commands · Esc: nav"
+		case TabDashboard:
+			hints = "p: period · ↑/↓: scroll · [/]: switch tab · Ctrl+K: commands · Esc: nav bar · t: theme"
+		case TabChat:
+			hints = "Enter: ask RAG · ↑/↓: scroll/input · Ctrl+K: commands · Esc: nav bar · Ctrl+R: voice"
+		case TabBreathe:
+			hints = "Space: start/pause · m: pattern · [/]: switch tab · Ctrl+K: commands · Esc: nav bar"
+		case TabSettings:
+			hints = "↑/↓/Tab/Shift+Tab: move · ←/→: themes/buttons · Enter: select · Ctrl+K: commands · Esc: nav"
+		}
 	}
 
 	// Right-side status pills.
@@ -1135,10 +1255,12 @@ func (a *App) renderHelpOverlay() string {
 	content := strings.Join([]string{
 		a.styles.Title.Render("✦ Mind Mate — Keyboard & Voice Guide"),
 		"",
-		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Secondary)).Render("Navigation"),
-		"  Alt+1 .. Alt+6   Switch tabs from anywhere (even while typing)",
-		"  1 .. 6           Switch tabs when not focused in a text box",
-		"  Esc              Blur text input so single-key shortcuts work",
+		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Secondary)).Render("Navigation (Free Bidirectional)"),
+		"  Esc              Enter Nav Mode (←/→ or 1–6 switches tabs, ↓/Enter re-enters)",
+		"  Ctrl+K           Open Command Palette from anywhere (fuzzy jump to views & actions)",
+		"  Ctrl+← / Ctrl+→  Switch tabs left/right from anywhere (even while typing)",
+		"  ↑ / ↓ / Tab / Shift+Tab   Move freely up, down, forward, and backward through fields",
+		"  [ / ]            Switch tabs left/right when not typing",
 		"  t                Cycle colorful wellbeing themes",
 		"  ?                Toggle this help guide",
 		"  q / Ctrl+C       Quit Mind Mate cleanly",
