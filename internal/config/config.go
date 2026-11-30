@@ -9,7 +9,7 @@ import (
 
 const (
 	DefaultTheme      = "serene-dawn"
-	DefaultChatModel  = "gemini-3.8-flash"
+	DefaultChatModel  = "gemini-3.5-flash-lite"
 	DefaultEmbedModel = "gemini-embedding-001"
 	DefaultVoiceKey   = "ctrl+t"
 )
