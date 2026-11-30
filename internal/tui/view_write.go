@@ -10,7 +10,6 @@ import (
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	zone "github.com/lrstanley/bubblezone"
 )
 
 func (a *App) resetWriteDraft() {
@@ -176,14 +175,33 @@ func (a *App) updateWrite(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case 7:
 		switch key {
 		case "left", "h":
-			a.writeActionIdx = (a.writeActionIdx + 1) % 2
+			a.writeActionIdx = (a.writeActionIdx - 1 + 3) % 3
 		case "right", "l":
-			a.writeActionIdx = (a.writeActionIdx + 1) % 2
-		case "enter", " ":
-			if a.writeActionIdx == 0 {
+			a.writeActionIdx = (a.writeActionIdx + 1) % 3
+		case " ":
+			switch a.writeActionIdx {
+			case 0: // Voice: Hold Space to speak!
+				if a.ptt.OnKeyHoldBeat(time.Now()) {
+					return a, a.startVoiceRecording(TabWrite)
+				}
+				return a, nil
+			case 1:
 				return a, a.saveDraftCmd()
+			case 2:
+				return a, a.copyBodyToClipboard()
 			}
-			return a, a.copyBodyToClipboard()
+		case "enter":
+			switch a.writeActionIdx {
+			case 0: // Voice: Enter toggles recording cleanly
+				if a.ptt.Toggle() {
+					return a, a.startVoiceRecording(TabWrite)
+				}
+				return a, a.stopVoiceAndTranscribe()
+			case 1:
+				return a, a.saveDraftCmd()
+			case 2:
+				return a, a.copyBodyToClipboard()
+			}
 		}
 	}
 
@@ -322,7 +340,7 @@ func (a *App) viewWrite(availHeight int) string {
 		if emo == a.draftEmotion {
 			st = a.styles.TagActive
 		}
-		emoPills = append(emoPills, zone.Mark("emo_"+emo, st.Render(emo)))
+		emoPills = append(emoPills, st.Render(emo))
 	}
 	emoRow := components.WrapPills(emoPrefix, emoPills, innerW)
 
@@ -351,7 +369,7 @@ func (a *App) viewWrite(availHeight int) string {
 		} else if focused {
 			st = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Bg)).Background(lipgloss.Color(p.Primary)).Padding(0, 1)
 		}
-		trigPills = append(trigPills, zone.Mark("trig_"+trig, st.Render(label)))
+		trigPills = append(trigPills, st.Render(label))
 	}
 	trigRow := components.WrapPills(trigPrefix, trigPills, innerW)
 
@@ -361,7 +379,7 @@ func (a *App) viewWrite(availHeight int) string {
 	}
 	checkInBox := checkInStyle.Width(panelBoxW).Render(lipgloss.JoinVertical(lipgloss.Left, gauges, emoRow, trigRow))
 
-	// 3. Action bar (Voice + Save + Copy — stacks cleanly when narrow)
+	// 3. Action bar (Voice + Save + Copy — stacks cleanly when narrow, 100% keyboard-driven)
 	var elapsed time.Duration
 	recording := a.recorder != nil && a.recorder.IsRecording()
 	if recording {
@@ -371,10 +389,11 @@ func (a *App) viewWrite(availHeight int) string {
 	if usableW >= 96 {
 		voiceMaxW = usableW - 44
 	}
-	voicePill := components.RenderVoiceBar("voice_write", recording, a.transcribing, elapsed, a.smoothBars, a.animPhase, a.styles, voiceMaxW)
+	voiceFocused := a.writeFocus == 7 && a.writeActionIdx == 0
+	saveFocused := a.writeFocus == 7 && a.writeActionIdx == 1
+	copyFocused := a.writeFocus == 7 && a.writeActionIdx == 2
 
-	saveFocused := a.writeFocus == 7 && a.writeActionIdx == 0
-	copyFocused := a.writeFocus == 7 && a.writeActionIdx == 1
+	voicePill := components.RenderVoiceBar(voiceFocused, recording, a.transcribing, elapsed, a.smoothBars, a.animPhase, a.styles, voiceMaxW)
 
 	saveLabel := " 💾 Save (Alt+S/F5) "
 	if usableW < 85 {
@@ -392,14 +411,14 @@ func (a *App) viewWrite(availHeight int) string {
 		saveBorder = lipgloss.ThickBorder()
 		saveBorderColor = lipgloss.Color(p.Primary)
 	}
-	saveBtn := zone.Mark("btn_save", lipgloss.NewStyle().
+	saveBtn := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(lipgloss.Color(p.Bg)).
 		Background(lipgloss.Color(p.Success)).
 		Border(saveBorder).
 		BorderForeground(saveBorderColor).
 		Padding(0, 1).
-		Render(saveLabel))
+		Render(saveLabel)
 
 	copyLabel := "📋 Copy (Ctrl+Y)"
 	if usableW < 95 {
@@ -416,13 +435,13 @@ func (a *App) viewWrite(availHeight int) string {
 		copyBorderColor = lipgloss.Color(p.Secondary)
 		copyFg = lipgloss.Color(p.Text)
 	}
-	copyBtn := zone.Mark("btn_copy", lipgloss.NewStyle().
+	copyBtn := lipgloss.NewStyle().
 		Bold(copyFocused).
 		Foreground(copyFg).
 		Border(copyBorder).
 		BorderForeground(copyBorderColor).
 		Padding(0, 1).
-		Render(copyLabel))
+		Render(copyLabel)
 
 	btnPair := lipgloss.JoinHorizontal(lipgloss.Center, saveBtn, " ", copyBtn)
 	var actionRow string

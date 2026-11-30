@@ -11,7 +11,6 @@ require (
 	github.com/charmbracelet/harmonica v0.2.0
 	github.com/charmbracelet/lipgloss v1.1.1-0.20250404203927-76690c660834
 	github.com/gen2brain/malgo v0.11.28
-	github.com/lrstanley/bubblezone v1.0.0
 	modernc.org/sqlite v1.63.0
 )
 

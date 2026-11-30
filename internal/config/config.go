@@ -11,7 +11,7 @@ const (
 	DefaultTheme      = "serene-dawn"
 	DefaultChatModel  = "gemini-2.5-flash"
 	DefaultEmbedModel = "gemini-embedding-001"
-	DefaultVoiceKey   = "f2"
+	DefaultVoiceKey   = "ctrl+t"
 )
 
 // Config holds user preferences and runtime configuration.

@@ -116,14 +116,22 @@ func TestFreeBidirectionalWriteNavigation(t *testing.T) {
 		}
 	}
 
-	// Left/Right on Actions switches Save(0) <-> Copy(1)
+	// Left/Right on Actions cycles Voice(0) -> Save(1) -> Copy(2) -> Voice(0)
 	app.Update(tea.KeyMsg{Type: tea.KeyRight})
 	if app.writeActionIdx != 1 {
-		t.Fatalf("expected writeActionIdx=1 after Right, got %d", app.writeActionIdx)
+		t.Fatalf("expected writeActionIdx=1 (Save) after Right, got %d", app.writeActionIdx)
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if app.writeActionIdx != 2 {
+		t.Fatalf("expected writeActionIdx=2 (Copy) after second Right, got %d", app.writeActionIdx)
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if app.writeActionIdx != 1 {
+		t.Fatalf("expected writeActionIdx=1 after Left, got %d", app.writeActionIdx)
 	}
 	app.Update(tea.KeyMsg{Type: tea.KeyLeft})
 	if app.writeActionIdx != 0 {
-		t.Fatalf("expected writeActionIdx=0 after Left, got %d", app.writeActionIdx)
+		t.Fatalf("expected writeActionIdx=0 (Voice) after second Left, got %d", app.writeActionIdx)
 	}
 
 	// Move freely back UP all the way to Title(0)
@@ -185,5 +193,34 @@ func TestNavModeAndCommandPalette(t *testing.T) {
 	}
 	if app.activeTab != TabBreathe {
 		t.Fatalf("expected Command Palette to switch to TabBreathe, got %d", app.activeTab)
+	}
+}
+
+func TestKeyboardFirstVoiceAndChatSources(t *testing.T) {
+	app, cleanup := newTestApp(t)
+	defer cleanup()
+
+	// Ctrl+T attempts voice recording (prompts for API key when unset, rather than ignoring or colliding with F2)
+	app.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	if !strings.Contains(app.toastText, "GEMINI_API_KEY") {
+		t.Fatalf("expected Ctrl+T without API key to prompt for GEMINI_API_KEY, got toast %q", app.toastText)
+	}
+
+	// Ask RAG keyboard focus cycles Input(0) -> Voice(1) -> Sources(2) -> History(3)
+	app.switchTab(TabChat)
+	app.lastCitations = []domain.Citation{
+		{Index: 1, JournalID: 42, Topic: "Morning Walk", Date: "2026-11-30"},
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if app.chatFocus != 1 {
+		t.Fatalf("expected Tab from Chat Input to focus Voice(1), got %d", app.chatFocus)
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if app.chatFocus != 2 {
+		t.Fatalf("expected Tab from Voice to focus Sources(2), got %d", app.chatFocus)
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if app.chatFocus != 1 {
+		t.Fatalf("expected Shift+Tab from Sources to return to Voice(1), got %d", app.chatFocus)
 	}
 }

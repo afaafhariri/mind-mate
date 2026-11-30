@@ -41,15 +41,11 @@ func TestPTTStateMachine(t *testing.T) {
 	}
 
 	ptt.Reset()
-	// Mouse hold must NOT auto-release on timer (waits for explicit MouseRelease)
-	ptt.BeginMouseHold()
-	if ptt.ShouldAutoRelease(t0.Add(5 * time.Second)) {
-		t.Fatalf("mouse hold must only release on explicit MouseRelease")
-	}
-
-	ptt.Reset()
 	if !ptt.Toggle() || !ptt.Active() {
 		t.Fatalf("expected Toggle() to activate")
+	}
+	if ptt.ShouldAutoRelease(t0.Add(10 * time.Second)) {
+		t.Fatalf("toggle mode must not auto-release on timer")
 	}
 	if ptt.Toggle() || ptt.Active() {
 		t.Fatalf("expected second Toggle() to deactivate")

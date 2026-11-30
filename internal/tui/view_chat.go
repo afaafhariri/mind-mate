@@ -11,11 +11,19 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
-	zone "github.com/lrstanley/bubblezone"
 )
+
+func (a *App) syncChatFocus() {
+	if a.chatFocus == 0 {
+		a.chatInput.Focus()
+	} else {
+		a.chatInput.Blur()
+	}
+}
 
 func (a *App) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	hasCits := len(a.lastCitations) > 0
 
 	switch key {
 	case "esc":
@@ -27,57 +35,147 @@ func (a *App) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "pgdown", "ctrl+d":
 		a.chatVP.HalfViewDown()
 		return a, nil
+	case "tab":
+		switch a.chatFocus {
+		case 0:
+			a.chatFocus = 1 // Voice control
+		case 1:
+			if hasCits {
+				a.chatFocus = 2 // Citations selector
+			} else {
+				a.chatFocus = 3 // History scroll
+			}
+		case 2:
+			a.chatFocus = 3
+		default:
+			a.chatFocus = 0
+		}
+		a.syncChatFocus()
+		return a, nil
+	case "shift+tab", "backtab":
+		switch a.chatFocus {
+		case 0:
+			a.chatFocus = 3
+		case 1:
+			a.chatFocus = 0
+		case 2:
+			a.chatFocus = 1
+		default:
+			if hasCits {
+				a.chatFocus = 2
+			} else {
+				a.chatFocus = 1
+			}
+		}
+		a.syncChatFocus()
+		return a, nil
 	case "up":
-		if a.chatInput.Focused() {
-			a.chatInput.Blur()
+		switch a.chatFocus {
+		case 0: // Input -> History scroll
+			a.chatFocus = 3
+			a.syncChatFocus()
 			a.chatVP.LineUp(2)
-			return a, nil
+		case 1: // Voice -> Input
+			a.chatFocus = 0
+			a.syncChatFocus()
+		case 2: // Citations -> Voice
+			a.chatFocus = 1
+			a.syncChatFocus()
+		case 3: // History scroll
+			if a.chatVP.AtTop() {
+				a.enterNavMode()
+			} else {
+				a.chatVP.LineUp(2)
+			}
 		}
-		if a.chatVP.AtTop() {
-			a.enterNavMode()
-			return a, nil
-		}
-		a.chatVP.LineUp(2)
 		return a, nil
 	case "down":
-		if !a.chatInput.Focused() {
+		switch a.chatFocus {
+		case 0: // Input -> Voice
+			a.chatFocus = 1
+			a.syncChatFocus()
+		case 1: // Voice -> Citations (if any)
+			if hasCits {
+				a.chatFocus = 2
+				a.syncChatFocus()
+			}
+		case 3: // History scroll -> Input at bottom
 			if a.chatVP.AtBottom() {
-				a.chatInput.Focus()
+				a.chatFocus = 0
+				a.syncChatFocus()
 			} else {
 				a.chatVP.LineDown(2)
 			}
-			return a, nil
 		}
 		return a, nil
-	case "tab", "shift+tab", "backtab":
-		if a.chatInput.Focused() {
-			a.chatInput.Blur()
-		} else {
-			a.chatInput.Focus()
-		}
-		return a, nil
-	case "enter":
-		if !a.chatInput.Focused() {
-			a.chatInput.Focus()
-			return a, nil
-		}
-		if a.chatStreaming {
-			return a, nil
-		}
-		q := strings.TrimSpace(a.chatInput.Value())
-		if q == "" {
-			return a, nil
-		}
-		return a, a.submitRAGQuery(q)
 	}
 
-	if !a.chatInput.Focused() {
+	// Focus-specific handling
+	switch a.chatFocus {
+	case 0: // Ask Input
+		if key == "enter" {
+			if a.chatStreaming {
+				return a, nil
+			}
+			q := strings.TrimSpace(a.chatInput.Value())
+			if q == "" {
+				return a, nil
+			}
+			return a, a.submitRAGQuery(q)
+		}
+		var cmd tea.Cmd
+		a.chatInput, cmd = a.chatInput.Update(msg)
+		return a, cmd
+
+	case 1: // Voice control (Hold Space or Enter to toggle)
 		switch key {
+		case " ":
+			if a.ptt.OnKeyHoldBeat(time.Now()) {
+				return a, a.startVoiceRecording(TabChat)
+			}
+			return a, nil
+		case "enter":
+			if a.ptt.Toggle() {
+				return a, a.startVoiceRecording(TabChat)
+			}
+			return a, a.stopVoiceAndTranscribe()
 		case "i":
-			a.chatInput.Focus()
+			a.chatFocus = 0
+			a.syncChatFocus()
+		}
+		return a, nil
+
+	case 2: // Sources / Citations selector (←/→ + Enter opens journal!)
+		if !hasCits {
+			a.chatFocus = 0
+			a.syncChatFocus()
+			return a, nil
+		}
+		n := len(a.lastCitations)
+		switch key {
+		case "left", "h":
+			a.chatCitIdx = (a.chatCitIdx - 1 + n) % n
+		case "right", "l":
+			a.chatCitIdx = (a.chatCitIdx + 1) % n
+		case "enter", " ":
+			if a.chatCitIdx < n {
+				a.jumpToJournalByID(a.lastCitations[a.chatCitIdx].JournalID)
+			}
+		case "i":
+			a.chatFocus = 0
+			a.syncChatFocus()
+		}
+		return a, nil
+
+	case 3: // History scroll
+		switch key {
+		case "i", "enter":
+			a.chatFocus = 0
+			a.syncChatFocus()
 		case "j":
 			if a.chatVP.AtBottom() {
-				a.chatInput.Focus()
+				a.chatFocus = 0
+				a.syncChatFocus()
 			} else {
 				a.chatVP.LineDown(2)
 			}
@@ -87,9 +185,7 @@ func (a *App) updateChat(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	var cmd tea.Cmd
-	a.chatInput, cmd = a.chatInput.Update(msg)
-	return a, cmd
+	return a, nil
 }
 
 func (a *App) submitRAGQuery(query string) tea.Cmd {
@@ -107,6 +203,7 @@ func (a *App) submitRAGQuery(query string) tea.Cmd {
 		Timestamp: time.Now(),
 	})
 	a.chatInput.SetValue("")
+	a.chatCitIdx = 0
 	a.chatStreaming = true
 	a.refreshChatViewport()
 
@@ -120,7 +217,6 @@ func (a *App) submitRAGQuery(query string) tea.Cmd {
 				cancel()
 				return ragStreamStartedMsg{err: err}
 			}
-			// Let the goroutine hold ctx until stream completes cleanly.
 			go func() {
 				<-ctx.Done()
 				cancel()
@@ -135,12 +231,12 @@ func (a *App) submitRAGQuery(query string) tea.Cmd {
 
 func (a *App) refreshChatViewport() {
 	p := a.styles.Palette
-	w := max(48, a.chatVP.Width-6)
+	w := max(36, a.chatVP.Width-4)
 
 	if len(a.chatMessages) == 0 {
 		var setupHint string
 		if !a.ragSvc.IsReady() {
-			setupHint = "\n\n" + a.styles.BadgeWarn.Render("⚠ Gemini API Key not set yet — press [6] Settings (or set GEMINI_API_KEY env var) to unlock RAG Chat.")
+			setupHint = "\n\n" + a.styles.BadgeWarn.Render("⚠ Gemini API Key not set yet — press Esc then [6] Settings (or set GEMINI_API_KEY).")
 		} else {
 			setupHint = "\n\n" + a.styles.BadgeOK.Render(fmt.Sprintf("● Connected to Gemini RAG (%d memory chunks indexed)", a.store.IndexedChunkCount()))
 		}
@@ -160,7 +256,7 @@ func (a *App) refreshChatViewport() {
 	var blocks []string
 	renderer, _ := glamour.NewTermRenderer(
 		glamour.WithStylePath("dark"),
-		glamour.WithWordWrap(max(32, w-8)),
+		glamour.WithWordWrap(max(28, w-6)),
 	)
 
 	for _, m := range a.chatMessages {
@@ -182,17 +278,7 @@ func (a *App) refreshChatViewport() {
 			}
 		}
 
-		var citLine string
-		if len(m.Citations) > 0 {
-			var pills []string
-			for _, c := range m.Citations {
-				txt := fmt.Sprintf("[%d] %s · %s", c.Index, c.Date, truncate(c.Topic, 20))
-				pills = append(pills, zone.Mark(fmt.Sprintf("cit_%d", c.Index), a.styles.CitationPill.Render(txt)))
-			}
-			citLine = "\n\n" + a.styles.Muted.Render("Sources (click to open): ") + strings.Join(pills, " ")
-		}
-
-		bubble := a.styles.AIBubble.Width(w).Render(lbl + "\n" + body + citLine)
+		bubble := a.styles.AIBubble.Width(w).Render(lbl + "\n" + body)
 		blocks = append(blocks, bubble)
 	}
 
@@ -208,7 +294,7 @@ func (a *App) viewChat(availHeight int) string {
 
 	// Input box
 	inStyle := a.styles.Panel
-	if a.chatInput.Focused() {
+	if a.chatFocus == 0 {
 		inStyle = a.styles.PanelFocused
 	}
 	a.chatInput.Width = max(16, innerW-8)
@@ -216,25 +302,56 @@ func (a *App) viewChat(availHeight int) string {
 		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Secondary)).Render("Ask ▸ ") + a.chatInput.View(),
 	)
 
-	// Voice bar sized to usableW
+	// Voice bar (keyboard-focusable via ↓ / Tab)
 	var elapsed time.Duration
 	recording := a.recorder != nil && a.recorder.IsRecording()
 	if recording {
 		elapsed = a.recorder.Elapsed()
 	}
-	voiceBar := components.RenderVoiceBar("voice_chat", recording, a.transcribing, elapsed, a.smoothBars, a.animPhase, a.styles, usableW)
+	voiceBar := components.RenderVoiceBar(a.chatFocus == 1, recording, a.transcribing, elapsed, a.smoothBars, a.animPhase, a.styles, usableW)
+
+	// Dedicated keyboard-navigable Sources bar (←/→ + Enter opens journal!)
+	var citBar string
+	if len(a.lastCitations) > 0 {
+		prefix := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render("Sources: ")
+		if a.chatFocus == 2 {
+			prefix = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Primary)).Render("▸Sources (←/→ Enter): ")
+		}
+		var pills []string
+		for i, c := range a.lastCitations {
+			txt := fmt.Sprintf("[%d] %s · %s", c.Index, c.Date, truncate(c.Topic, 18))
+			st := a.styles.CitationPill
+			if a.chatFocus == 2 && i == a.chatCitIdx {
+				st = st.Background(lipgloss.Color(p.Primary)).Underline(true)
+				txt = "▸" + txt + "◂"
+			}
+			pills = append(pills, st.Render(txt))
+		}
+		citBar = components.WrapPills(prefix, pills, usableW)
+	}
 
 	usedH := lipgloss.Height(inputBox) + lipgloss.Height(voiceBar)
-	vpH := max(4, availHeight-usedH-2) // -2 for chatBox borders
+	if citBar != "" {
+		usedH += lipgloss.Height(citBar)
+	}
+	vpH := max(4, availHeight-usedH-2)
 	if a.chatVP.Width != innerW {
 		a.chatVP.Width = innerW
 		a.refreshChatViewport()
 	}
 	a.chatVP.Height = vpH
 
-	chatBox := a.styles.Panel.Width(panelBoxW).Height(vpH).MaxHeight(vpH + 2).Render(a.chatVP.View())
+	chatStyle := a.styles.Panel
+	if a.chatFocus == 3 {
+		chatStyle = a.styles.PanelFocused
+	}
+	chatBox := chatStyle.Width(panelBoxW).Height(vpH).MaxHeight(vpH + 2).Render(a.chatVP.View())
 
+	rows := []string{chatBox, inputBox, voiceBar}
+	if citBar != "" {
+		rows = append(rows, citBar)
+	}
 	return lipgloss.NewStyle().Padding(0, 1).Render(
-		lipgloss.JoinVertical(lipgloss.Left, chatBox, inputBox, voiceBar),
+		lipgloss.JoinVertical(lipgloss.Left, rows...),
 	)
 }

@@ -10,7 +10,6 @@ import (
 	"github.com/afaafhariri/mind-mate/internal/tui/theme"
 	"github.com/afaafhariri/mind-mate/internal/voice"
 	"github.com/charmbracelet/lipgloss"
-	zone "github.com/lrstanley/bubblezone"
 )
 
 var waveGlyphs = []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
@@ -97,9 +96,9 @@ func RenderWaveform(bars [voice.WaveBarCount]float64, p theme.Palette, phase flo
 	return sb.String()
 }
 
-// RenderVoiceBar draws the voice control pill responsively within maxWidth.
+// RenderVoiceBar draws the keyboard-first voice control pill responsively within maxWidth.
 func RenderVoiceBar(
-	zoneID string,
+	focused bool,
 	recording bool,
 	transcribing bool,
 	elapsed time.Duration,
@@ -114,7 +113,7 @@ func RenderVoiceBar(
 	if transcribing {
 		dots := strings.Repeat("·", (int(phase*8)%3)+1)
 		txt := fmt.Sprintf("✨ Transcribing%s", dots)
-		return zone.Mark(zoneID, styles.VoiceBusy.Render(txt))
+		return styles.VoiceBusy.Render(txt)
 	}
 
 	if recording {
@@ -135,19 +134,26 @@ func RenderVoiceBar(
 			hint := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render("release to insert")
 			content += "  " + hint
 		}
-		return zone.Mark(zoneID, styles.VoiceActive.Render(content))
+		return styles.VoiceActive.Render(content)
 	}
 
 	mic := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Secondary)).Bold(true).Render("🎙")
-	hint := "[Hold Mouse · Hold F2 · Ctrl+R]"
-	if compact {
-		hint = "[Ctrl+R]"
+	prefix := ""
+	st := styles.VoiceIdle
+	if focused {
+		prefix = "▸ "
+		st = st.Border(lipgloss.ThickBorder()).BorderForeground(lipgloss.Color(p.Primary))
 	}
-	label := fmt.Sprintf("%s Hold to Speak %s",
+	hint := "[Hold Ctrl+T · Hold Space · Ctrl+R]"
+	if compact {
+		hint = "[Hold Ctrl+T]"
+	}
+	label := fmt.Sprintf("%s%s Hold to Speak %s",
+		prefix,
 		mic,
 		lipgloss.NewStyle().Foreground(lipgloss.Color(p.Muted)).Render(hint),
 	)
-	return zone.Mark(zoneID, styles.VoiceIdle.Render(label))
+	return st.Render(label)
 }
 
 // RenderTrendChart draws a crisp, colorful terminal chart for a 0..10 metric series.

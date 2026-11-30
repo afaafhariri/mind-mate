@@ -20,7 +20,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/harmonica"
 	"github.com/charmbracelet/lipgloss"
-	zone "github.com/lrstanley/bubblezone"
 )
 
 // Tab identifies the active top-level screen.
@@ -137,7 +136,7 @@ type App struct {
 	topicInput     textinput.Model
 	bodyInput      textarea.Model
 	writeFocus     int // 0=topic, 1=body, 2=mood, 3=anxiety, 4=sleep, 5=emotion, 6=triggers, 7=actions
-	writeActionIdx int // 0=save, 1=copy
+	writeActionIdx int // 0=voice, 1=save, 2=copy
 	draftMood      int
 	draftAnxiety   int
 	draftSleep     int
@@ -164,6 +163,8 @@ type App struct {
 	chatMessages  []domain.ChatMessage
 	chatInput     textinput.Model
 	chatVP        viewport.Model
+	chatFocus     int // 0=input, 1=voice, 2=citations, 3=history
+	chatCitIdx    int
 	chatStreaming bool
 	lastCitations []domain.Citation
 	ragIndexing   bool
@@ -188,8 +189,6 @@ type App struct {
 
 // NewApp wires up the complete Bubble Tea application.
 func NewApp(cfg *config.Config, st *store.Store, gemini *rag.GeminiClient, ragSvc *rag.Service, rec *voice.Recorder, tr voice.Transcriber, noSplash bool) *App {
-	zone.NewGlobal()
-
 	pal := theme.ByID(cfg.Theme)
 	styles := theme.NewStyles(pal)
 
@@ -199,7 +198,7 @@ func NewApp(cfg *config.Config, st *store.Store, gemini *rag.GeminiClient, ragSv
 	topic.Focus()
 
 	body := textarea.New()
-	body.Placeholder = "Write freely — or hold F2 / click & hold the mic button below to speak your thoughts..."
+	body.Placeholder = "Write freely — or hold Ctrl+T (or press Ctrl+R) anytime to speak your thoughts..."
 	body.ShowLineNumbers = false
 	body.CharLimit = 20000
 
@@ -489,9 +488,6 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, readNextStreamChunkCmd(msg.stream)
 
-	case tea.MouseMsg:
-		return a.handleMouse(msg)
-
 	case tea.KeyMsg:
 		return a.handleKey(msg)
 	}
@@ -618,9 +614,9 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	// Voice typing press-and-hold (F2 or Alt+V) & toggle fallback (Ctrl+R) work in Write & Ask RAG!
+	// Voice typing press-and-hold (Ctrl+T = Talk) & toggle fallback (Ctrl+R) work in Write & Ask RAG!
 	if a.activeTab == TabWrite || a.activeTab == TabChat {
-		if key == "f2" || key == "alt+v" {
+		if key == "ctrl+t" {
 			if a.ptt.OnKeyHoldBeat(time.Now()) {
 				return a, a.startVoiceRecording(a.activeTab)
 			}
@@ -692,118 +688,6 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if a.showSplash {
-		if msg.Action == tea.MouseActionPress {
-			a.showSplash = false
-		}
-		return a, nil
-	}
-
-	// True Mouse Press-and-Hold for the Voice Typing button!
-	if msg.Action == tea.MouseActionRelease && a.ptt.Mode == voice.PTTMouseHold {
-		return a, a.stopVoiceAndTranscribe()
-	}
-
-	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
-		// Check Voice PTT button zones (Write & Chat).
-		if a.activeTab == TabWrite && zone.Get("voice_write").InBounds(msg) {
-			a.ptt.BeginMouseHold()
-			return a, a.startVoiceRecording(TabWrite)
-		}
-		if a.activeTab == TabChat && zone.Get("voice_chat").InBounds(msg) {
-			a.ptt.BeginMouseHold()
-			return a, a.startVoiceRecording(TabChat)
-		}
-
-		// Check top navigation tabs.
-		for i := range tabNames {
-			if zone.Get(fmt.Sprintf("tab_%d", i)).InBounds(msg) {
-				return a, a.switchTab(Tab(i))
-			}
-		}
-
-		// Theme pill click.
-		if zone.Get("theme_toggle").InBounds(msg) {
-			next := theme.Next(a.cfg.Theme)
-			a.cfg.Theme = next.ID
-			a.styles = theme.NewStyles(next)
-			_ = a.cfg.Save()
-			a.setToast("Theme: "+next.Name, false)
-			a.refreshReaderContent()
-			a.refreshDashboardViewport()
-			a.refreshChatViewport()
-			return a, nil
-		}
-
-		// Write tab interactive pills (Emotions, Triggers, Save & Copy buttons).
-		if a.activeTab == TabWrite {
-			if zone.Get("btn_save").InBounds(msg) {
-				return a, a.saveDraftCmd()
-			}
-			if zone.Get("btn_copy").InBounds(msg) {
-				return a, a.copyBodyToClipboard()
-			}
-			for _, emo := range domain.DefaultEmotions {
-				if zone.Get("emo_"+emo).InBounds(msg) {
-					a.draftEmotion = emo
-					return a, nil
-				}
-			}
-			for _, trig := range domain.DefaultTriggers {
-				if zone.Get("trig_"+trig).InBounds(msg) {
-					a.draftTriggers[trig] = !a.draftTriggers[trig]
-					return a, nil
-				}
-			}
-		}
-
-		// Dashboard period buttons.
-		if a.activeTab == TabDashboard {
-			for _, days := range []int{7, 14, 30, 90, 365, 0} {
-				if zone.Get(fmt.Sprintf("period_%d", days)).InBounds(msg) {
-					a.dashboardPeriod = days
-					return a, a.loadAnalyticsCmd()
-				}
-			}
-		}
-
-		// Chat citation pills jump straight to that journal entry!
-		if a.activeTab == TabChat {
-			for _, cit := range a.lastCitations {
-				if zone.Get(fmt.Sprintf("cit_%d", cit.Index)).InBounds(msg) {
-					a.jumpToJournalByID(cit.JournalID)
-					return a, nil
-				}
-			}
-		}
-
-		// Journals list click selection.
-		if a.activeTab == TabJournals {
-			for i := range a.journals {
-				if zone.Get(fmt.Sprintf("journal_%d", i)).InBounds(msg) {
-					a.selectedIdx = i
-					a.confirmDeleteID = 0
-					a.refreshReaderContent()
-					return a, nil
-				}
-			}
-		}
-	}
-
-	// Mouse wheel scrolling inside viewports.
-	var cmd tea.Cmd
-	switch a.activeTab {
-	case TabJournals:
-		a.readerVP, cmd = a.readerVP.Update(msg)
-	case TabDashboard:
-		a.dashVP, cmd = a.dashVP.Update(msg)
-	case TabChat:
-		a.chatVP, cmd = a.chatVP.Update(msg)
-	}
-	return a, cmd
-}
-
 func (a *App) isTypingInput() bool {
 	switch a.activeTab {
 	case TabWrite:
@@ -834,7 +718,7 @@ func (a *App) exitNavMode() {
 	case TabWrite:
 		a.syncWriteFocus()
 	case TabChat:
-		a.chatInput.Focus()
+		a.syncChatFocus()
 	case TabSettings:
 		if a.settingsFocus < 0 {
 			a.settingsFocus = 0
@@ -863,6 +747,7 @@ func (a *App) switchTab(t Tab) tea.Cmd {
 	case TabDashboard:
 		return a.loadAnalyticsCmd()
 	case TabChat:
+		a.chatFocus = 0
 		a.chatInput.Focus()
 		a.refreshChatViewport()
 	case TabSettings:
@@ -1000,7 +885,7 @@ func (a *App) resizeComponents() {
 	a.refreshChatViewport()
 }
 
-// View renders the entire TUI wrapped in bubblezone.Scan for mouse interactions.
+// View renders the entire keyboard-first TUI.
 func (a *App) View() string {
 	if a.width < 40 || a.height < 14 {
 		return "Mind Mate needs a slightly larger terminal window (min 40×14)."
@@ -1011,11 +896,11 @@ func (a *App) View() string {
 	}
 
 	if a.showPalette {
-		return zone.Scan(a.renderPaletteOverlay())
+		return a.renderPaletteOverlay()
 	}
 
 	if a.showHelp {
-		return zone.Scan(a.renderHelpOverlay())
+		return a.renderHelpOverlay()
 	}
 
 	header := a.renderHeader()
@@ -1045,8 +930,7 @@ func (a *App) View() string {
 		MaxHeight(bodyHeight).
 		Render(body)
 
-	screen := lipgloss.JoinVertical(lipgloss.Left, header, placedBody, footer)
-	return zone.Scan(screen)
+	return lipgloss.JoinVertical(lipgloss.Left, header, placedBody, footer)
 }
 
 func (a *App) renderSplash() string {
@@ -1110,7 +994,6 @@ func (a *App) renderHeader() string {
 	var labels []string
 	showStreak := false
 	showClock := true
-	showTheme := true
 
 	switch {
 	case innerW >= 106:
@@ -1132,7 +1015,6 @@ func (a *App) renderHeader() string {
 		for i, name := range tinyTabNames {
 			labels[i] = fmt.Sprintf("%d:%s", i+1, name)
 		}
-		showTheme = false
 	}
 
 	var tabs []string
@@ -1150,7 +1032,7 @@ func (a *App) renderHeader() string {
 		} else {
 			rendered = a.styles.TabInactive.Render(label)
 		}
-		tabs = append(tabs, zone.Mark(fmt.Sprintf("tab_%d", i), rendered))
+		tabs = append(tabs, rendered)
 	}
 
 	var rightParts []string
@@ -1160,9 +1042,6 @@ func (a *App) renderHeader() string {
 	}
 	if showClock {
 		rightParts = append(rightParts, lipgloss.NewStyle().Foreground(lipgloss.Color(p.Subtext)).Render(a.now.Format("15:04")))
-	}
-	if showTheme {
-		rightParts = append(rightParts, zone.Mark("theme_toggle", lipgloss.NewStyle().Foreground(lipgloss.Color(p.Primary)).Render("🎨")))
 	}
 
 	tabSep := " "
@@ -1200,13 +1079,13 @@ func (a *App) renderFooter() string {
 	} else {
 		switch a.activeTab {
 		case TabWrite:
-			hints = "↑/↓/Tab/Shift+Tab: navigate · ←/→: adjust · Ctrl+K: commands · Esc: nav bar · Alt+S/F5: save"
+			hints = "↑/↓/Tab/Shift+Tab: move · ←/→: adjust/actions · Hold Ctrl+T: voice · Alt+S/F5: save · Ctrl+K: commands · Esc: nav"
 		case TabJournals:
 			hints = "↑/↓: select · /: search · s: sort · n: new · e: edit · c: copy · d: delete · Ctrl+K: commands · Esc: nav"
 		case TabDashboard:
-			hints = "p: period · ↑/↓: scroll · [/]: switch tab · Ctrl+K: commands · Esc: nav bar · t: theme"
+			hints = "←/→/p: period · ↑/↓: scroll · [/]: switch tab · Ctrl+K: commands · Esc: nav · t: theme"
 		case TabChat:
-			hints = "Enter: ask RAG · ↑/↓: scroll/input · Ctrl+K: commands · Esc: nav bar · Ctrl+R: voice"
+			hints = "Enter: ask RAG · ↑/↓/Tab: input/voice/sources · Hold Ctrl+T: voice · Ctrl+K: commands · Esc: nav"
 		case TabBreathe:
 			hints = "Space: start/pause · m: pattern · [/]: switch tab · Ctrl+K: commands · Esc: nav bar"
 		case TabSettings:
@@ -1266,14 +1145,14 @@ func (a *App) renderHelpOverlay() string {
 		"  q / Ctrl+C       Quit Mind Mate cleanly",
 		"",
 		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Secondary)).Render("Press-and-Hold Voice Typing"),
-		"  Click & Hold     Press and hold the [ 🎙 Hold to Speak ] button with mouse",
-		"  Hold F2 / Alt+V  Hold key while speaking; release to transcribe & insert",
-		"  Ctrl+R           Tap-to-toggle recording fallback",
+		"  Hold Ctrl+T      Hold while speaking from Write or Ask RAG; release to transcribe",
+		"  Hold Space       Hold Space when focused on the [🎙 Hold to Speak] control",
+		"  Ctrl+R           Tap-to-toggle voice recording",
 		"",
 		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Secondary)).Render("Journaling & RAG"),
-		"  Tab → Save / F5  Save journal entry or settings (or click Save button)",
+		"  Tab → Save / F5  Save journal entry or settings",
 		"  Ctrl+Y / c       Copy journal body to clipboard (Write / Journals)",
-		"  Click [1]..[6]   Jump straight from a RAG citation pill to that journal",
+		"  Tab → Sources    In Ask RAG, select [1]..[6] with ←/→ and press Enter to open",
 		"",
 		a.styles.Muted.Render("Press Esc or ? to close"),
 	}, "\n")
