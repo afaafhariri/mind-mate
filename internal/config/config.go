@@ -9,7 +9,7 @@ import (
 
 const (
 	DefaultTheme      = "serene-dawn"
-	DefaultChatModel  = "gemini-2.5-flash"
+	DefaultChatModel  = "gemini-3.8-flash"
 	DefaultEmbedModel = "gemini-embedding-001"
 	DefaultVoiceKey   = "ctrl+t"
 )
@@ -113,7 +113,7 @@ func Load(customDBPath string) (*Config, error) {
 	if cfg.Theme == "" {
 		cfg.Theme = DefaultTheme
 	}
-	if cfg.ChatModel == "" {
+	if cfg.ChatModel == "" || cfg.ChatModel == "gemini-2.5-flash" {
 		cfg.ChatModel = DefaultChatModel
 	}
 	if cfg.EmbedModel == "" {

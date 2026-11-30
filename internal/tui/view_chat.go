@@ -231,7 +231,9 @@ func (a *App) submitRAGQuery(query string) tea.Cmd {
 
 func (a *App) refreshChatViewport() {
 	p := a.styles.Palette
-	w := max(36, a.chatVP.Width-4)
+	vpW := max(32, a.chatVP.Width)
+	bubbleBoxW := max(28, vpW-2) // +2 borders = vpW
+	innerTextW := max(24, bubbleBoxW-2)
 
 	if len(a.chatMessages) == 0 {
 		var setupHint string
@@ -256,14 +258,16 @@ func (a *App) refreshChatViewport() {
 	var blocks []string
 	renderer, _ := glamour.NewTermRenderer(
 		glamour.WithStylePath("dark"),
-		glamour.WithWordWrap(max(28, w-6)),
+		glamour.WithWordWrap(max(22, innerTextW-2)),
 	)
 
 	for _, m := range a.chatMessages {
 		if m.Role == "user" {
 			lbl := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.Secondary)).Render("You")
-			bubble := a.styles.UserBubble.Width(min(w, max(24, len(m.Content)+8))).Render(lbl + "\n" + m.Content)
-			blocks = append(blocks, lipgloss.PlaceHorizontal(w, lipgloss.Right, bubble))
+			uBoxW := min(bubbleBoxW, max(20, lipgloss.Width(m.Content)+4))
+			uText := lipgloss.NewStyle().Width(max(16, uBoxW-2)).Render(m.Content)
+			bubble := a.styles.UserBubble.Width(uBoxW).Render(lbl + "\n" + uText)
+			blocks = append(blocks, lipgloss.PlaceHorizontal(vpW, lipgloss.Right, bubble))
 			continue
 		}
 
@@ -276,9 +280,11 @@ func (a *App) refreshChatViewport() {
 			if rendered, err := renderer.Render(body); err == nil {
 				body = strings.TrimSpace(rendered)
 			}
+		} else if body != "" {
+			body = lipgloss.NewStyle().Width(innerTextW).Render(body)
 		}
 
-		bubble := a.styles.AIBubble.Width(w).Render(lbl + "\n" + body)
+		bubble := a.styles.AIBubble.Width(bubbleBoxW).Render(lbl + "\n" + body)
 		blocks = append(blocks, bubble)
 	}
 

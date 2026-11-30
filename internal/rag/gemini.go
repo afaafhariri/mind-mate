@@ -33,7 +33,7 @@ type GeminiClient struct {
 // NewGeminiClient constructs a Gemini API client.
 func NewGeminiClient(apiKey, chatModel, embedModel string) *GeminiClient {
 	if chatModel == "" {
-		chatModel = "gemini-2.5-flash"
+		chatModel = "gemini-3.8-flash"
 	}
 	if embedModel == "" {
 		embedModel = "gemini-embedding-001"
