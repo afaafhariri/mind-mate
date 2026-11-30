@@ -107,6 +107,7 @@ type App struct {
 
 	// Splash & global animation state
 	showSplash  bool
+	splashHold  bool
 	splashUntil time.Time
 	animPhase   float64
 	now         time.Time
@@ -262,6 +263,14 @@ func NewApp(cfg *config.Config, st *store.Store, gemini *rag.GeminiClient, ragSv
 	return app
 }
 
+// SetSplashHold keeps the animated splash screen visible until a key is pressed.
+func (a *App) SetSplashHold(hold bool) {
+	a.splashHold = hold
+	if hold {
+		a.showSplash = true
+	}
+}
+
 // Init kicks off initial data loading, animations, and background RAG catch-up indexing.
 func (a *App) Init() tea.Cmd {
 	cmds := []tea.Cmd{
@@ -320,7 +329,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		now := time.Time(msg)
 		a.animPhase += 0.05
 
-		if a.showSplash && now.After(a.splashUntil) {
+		if a.showSplash && !a.splashHold && now.After(a.splashUntil) {
 			a.showSplash = false
 		}
 
@@ -485,8 +494,20 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
-	// Skip splash screen on any keypress.
+	// Splash screen handling (allow Ctrl+C quit, 't' to cycle themes in hold mode, any other key continues).
 	if a.showSplash {
+		if key == "ctrl+c" {
+			if a.recorder != nil {
+				_ = a.recorder.Close()
+			}
+			return a, tea.Quit
+		}
+		if a.splashHold && key == "t" {
+			next := theme.Next(a.cfg.Theme)
+			a.cfg.Theme = next.ID
+			a.styles = theme.NewStyles(next)
+			return a, nil
+		}
 		a.showSplash = false
 		return a, nil
 	}

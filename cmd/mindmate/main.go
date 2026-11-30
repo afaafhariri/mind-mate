@@ -24,6 +24,7 @@ func main() {
 	dbFlag := flag.String("db", "", "Custom path to SQLite database file")
 	themeFlag := flag.String("theme", "", "Override theme (serene-dawn, midnight-forest, catppuccin, sunset-bloom)")
 	noSplash := flag.Bool("no-splash", false, "Skip the animated splash intro")
+	splashHold := flag.Bool("splash-hold", false, "Hold on the animated splash screen until a key is pressed (great for screenshots)")
 	exportJSON := flag.Bool("export-json", false, "Export all journals to stdout as JSON and exit")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
@@ -68,6 +69,9 @@ func main() {
 	transcriber := voice.NewGeminiTranscriber(gemini)
 
 	app := tui.NewApp(cfg, st, gemini, ragSvc, rec, transcriber, *noSplash)
+	if *splashHold {
+		app.SetSplashHold(true)
+	}
 
 	p := tea.NewProgram(
 		app,
